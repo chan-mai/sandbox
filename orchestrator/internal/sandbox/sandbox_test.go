@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -39,7 +40,7 @@ func TestLoadImageAndVMConfigDropsNetwork(t *testing.T) {
 	if len(img.Volumes) != 1 || img.Volumes[0].SizeMiB != 16 {
 		t.Fatalf("unexpected volumes: %+v", img.Volumes)
 	}
-	data, err := img.vmConfig("")
+	data, err := img.vmConfig("", testShape)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestVMConfigHugePages(t *testing.T) {
 		{"2M", 2048},
 	}
 	for _, c := range cases {
-		data, err := img.vmConfig(c.hugePages)
+		data, err := img.vmConfig(c.hugePages, testShape)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +102,7 @@ func TestVMConfigKeepsNetworkWithImageNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := img.vmConfig("")
+	data, err := img.vmConfig("", testShape)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +239,7 @@ func TestBaseKeyChangesWithImageAndHugePages(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := func(img *Image, hugePages string) string {
-		k, err := (&Manager{img: img, opts: Options{HugePages: hugePages}}).baseKey()
+		k, err := (&Manager{img: img, opts: Options{HugePages: hugePages}}).baseKey(Shape{VCPUs: 2, MemoryMiB: 4096})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -466,5 +467,57 @@ func TestAbortWake(t *testing.T) {
 				t.Error("resuming directory kept")
 			}
 		})
+	}
+}
+
+var testShape = Shape{VCPUs: 2, MemoryMiB: 4096}
+
+func TestShapes(t *testing.T) {
+	got, err := ParseShapes("2x4096, 4x8192")
+	if err != nil || len(got) != 2 || got[1] != (Shape{VCPUs: 4, MemoryMiB: 8192}) {
+		t.Fatalf("parse = %v, %v", got, err)
+	}
+	for _, bad := range []string{"4", "0x4096", "2x64", "2x4097", "ax4096"} {
+		if _, err := ParseShapes(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	img, err := LoadImage(writeImage(t, `{"firecracker": "/fc", "config": {"machine-config": {"vcpu_count": 2, "mem_size_mib": 4096}}, "volumes": []}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{img: img, opts: Options{Shapes: []Shape{{VCPUs: 2, MemoryMiB: 4096}, {VCPUs: 4, MemoryMiB: 8192}}}}
+	if s := m.allowedShapes(); len(s) != 2 || s[0] != testShape {
+		t.Errorf("allowed = %v", s)
+	}
+	if s, err := m.resolveShape(CreateOptions{}); err != nil || s != testShape {
+		t.Errorf("default = %v, %v", s, err)
+	}
+	if _, err := m.resolveShape(CreateOptions{Shape: &Shape{VCPUs: 8, MemoryMiB: 8192}}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("unlisted shape: %v", err)
+	}
+	cfg, err := img.vmConfig("2M", Shape{VCPUs: 4, MemoryMiB: 8192})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := configShape(cfg); err != nil || s != (Shape{VCPUs: 4, MemoryMiB: 8192}) {
+		t.Errorf("config shape = %v, %v", s, err)
+	}
+	k1, _ := m.baseKey(testShape)
+	k2, _ := m.baseKey(Shape{VCPUs: 4, MemoryMiB: 8192})
+	if k1 == k2 {
+		t.Error("base key ignores shape")
+	}
+}
+
+func TestIdleTimeoutOf(t *testing.T) {
+	m := &Manager{opts: Options{IdleHibernate: 30 * time.Minute}}
+	zero, five := 0, 300
+	if m.idleTimeoutOf(VM{}) != 30*time.Minute || m.idleTimeoutOf(VM{IdleTimeout: &zero}) != 0 || m.idleTimeoutOf(VM{IdleTimeout: &five}) != 5*time.Minute {
+		t.Error("idle timeout resolution")
+	}
+	neg, big := -1, 8*24*3600
+	if validateIdleTimeout(&neg) == nil || validateIdleTimeout(&big) == nil || validateIdleTimeout(&five) != nil || validateIdleTimeout(nil) != nil {
+		t.Error("idle timeout validation")
 	}
 }

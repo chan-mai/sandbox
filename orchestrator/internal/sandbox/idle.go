@@ -120,7 +120,7 @@ func (m *Manager) checkIdle(ctx context.Context) {
 	for _, e := range entries {
 		wg.Go(func() {
 			e.mu.Lock()
-			running := m.state(ctx, e) == StateRunning
+			running := m.state(ctx, e) == StateRunning && m.idleTimeoutOf(e.vm) > 0
 			pid := e.vm.PID
 			e.mu.Unlock()
 			if !running {
@@ -214,7 +214,8 @@ func (m *Manager) hibernateIfIdle(ctx context.Context, e *vmEntry) {
 	m.actMu.Lock()
 	a := m.act(e.vm.ID)
 	idleSince := a.lastActive
-	busy := a.conns > 0 || time.Since(idleSince) < m.opts.IdleHibernate
+	timeout := m.idleTimeoutOf(e.vm)
+	busy := timeout <= 0 || a.conns > 0 || time.Since(idleSince) < timeout
 	m.actMu.Unlock()
 	if busy || m.state(ctx, e) != StateRunning {
 		return

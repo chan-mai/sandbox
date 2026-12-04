@@ -26,6 +26,7 @@ var (
 	ErrNotFound   = errors.New("not found")
 	ErrConflict   = errors.New("conflict")
 	ErrNoCapacity = errors.New("insufficient host capacity")
+	ErrInvalid    = errors.New("invalid request")
 )
 
 // orchestrator自身を再実行するサブコマンド
@@ -68,6 +69,9 @@ type VM struct {
 	NetIndex   int       `json:"net_index,omitempty"`
 	UID        int       `json:"uid,omitempty"`
 	Image      ImageInfo `json:"image"`
+	Shape      Shape     `json:"shape"`
+	// 秒, nil時はorchestratorの既定値
+	IdleTimeout *int `json:"idle_timeout,omitempty"`
 	// ベーススナップショット作成用, API非公開
 	BaseBuilder bool `json:"base_builder,omitempty"`
 }
@@ -86,6 +90,7 @@ type Snapshot struct {
 	VMID      string    `json:"vm_id"`
 	CreatedAt time.Time `json:"created_at"`
 	Image     ImageInfo `json:"image"`
+	Shape     Shape     `json:"shape"`
 }
 
 type vmEntry struct {
@@ -113,6 +118,8 @@ type Options struct {
 	GCRootDir string
 	// VMごとにここから一意のuid/gid割当
 	JailUIDBase int
+	// イメージ既定値以外に作成を許可するvCPU数, メモリ量
+	Shapes []Shape
 }
 
 type Manager struct {
@@ -131,9 +138,10 @@ type Manager struct {
 	snapMu sync.RWMutex
 	snaps  map[string]*Snapshot
 
+	// キーはShape.String()
 	baseMu       sync.Mutex
-	base         string
-	baseBuilding bool
+	bases        map[string]string
+	baseBuilding map[string]bool
 
 	actMu    sync.Mutex
 	activity map[string]*activity
@@ -186,6 +194,9 @@ func NewManager(imagePath string, root string, log *slog.Logger, opts Options) (
 		snaps:    map[string]*Snapshot{},
 		activity: map[string]*activity{},
 		gens:     map[string]*generation{},
+		bases:    map[string]string{},
+
+		baseBuilding: map[string]bool{},
 	}
 	for _, d := range []string{m.vmsDir(), m.snapsDir()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -210,10 +221,12 @@ func NewManager(imagePath string, root string, log *slog.Logger, opts Options) (
 	if err := m.initBase(); err != nil {
 		return nil, err
 	}
-	m.ensureBase()
-	if opts.IdleHibernate > 0 {
-		go m.idleLoop()
+	if _, err := configShape(m.img.Config); err != nil {
+		return nil, fmt.Errorf("image: %w", err)
 	}
+	// 既定値以外は初回使用時に作成
+	m.ensureBase(m.allowedShapes()[0])
+	go m.idleLoop()
 	return m, nil
 }
 
@@ -240,6 +253,16 @@ func (m *Manager) load() error {
 			vm.Image = m.current.info
 			if err := writeJSON(filepath.Join(dir, vmFile), vm); err != nil {
 				return err
+			}
+		}
+		if vm.Shape == (Shape{}) {
+			if raw, err := os.ReadFile(filepath.Join(dir, configFile)); err == nil {
+				if s, err := configShape(raw); err == nil {
+					vm.Shape = s
+					if err := writeJSON(filepath.Join(dir, vmFile), vm); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		e := &vmEntry{vm: vm, dir: dir}
@@ -274,6 +297,16 @@ func (m *Manager) load() error {
 				return err
 			}
 		}
+		if s.Shape == (Shape{}) {
+			if raw, err := os.ReadFile(filepath.Join(m.snapsDir(), ent.Name(), configFile)); err == nil {
+				if sh, err := configShape(raw); err == nil {
+					s.Shape = sh
+					if err := writeJSON(p, s); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		m.snaps[s.ID] = &s
 	}
 	m.log.Info("state loaded", "vms", len(m.vms), "snapshots", len(m.snaps))
@@ -299,15 +332,23 @@ func (m *Manager) entry(id string) (*vmEntry, error) {
 	return e, nil
 }
 
-func (m *Manager) Create(ctx context.Context) (VMStatus, error) {
+func (m *Manager) Create(ctx context.Context, o CreateOptions) (VMStatus, error) {
+	shape, err := m.resolveShape(o)
+	if err != nil {
+		return VMStatus{}, err
+	}
+	if err := validateIdleTimeout(o.IdleTimeout); err != nil {
+		return VMStatus{}, err
+	}
+	nv := newVM{image: m.current.info, shape: shape, idleTimeout: o.IdleTimeout}
 	m.baseMu.Lock()
-	base := m.base
+	base := m.bases[shape.String()]
 	m.baseMu.Unlock()
 	if base != "" {
-		return m.restoreFrom(ctx, base, "", m.current)
+		return m.restoreFrom(ctx, base, m.current, nv)
 	}
-	m.ensureBase()
-	e, err := m.coldCreate(ctx, false)
+	m.ensureBase(shape)
+	e, err := m.coldCreate(ctx, nv)
 	if err != nil {
 		return VMStatus{}, err
 	}
@@ -315,8 +356,8 @@ func (m *Manager) Create(ctx context.Context) (VMStatus, error) {
 	return m.status(ctx, e, false), nil
 }
 
-func (m *Manager) coldCreate(ctx context.Context, baseBuilder bool) (*vmEntry, error) {
-	e, err := m.newVMDir("", baseBuilder, m.current.info)
+func (m *Manager) coldCreate(ctx context.Context, nv newVM) (*vmEntry, error) {
+	e, err := m.newVMDir(nv)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +367,7 @@ func (m *Manager) coldCreate(ctx context.Context, baseBuilder bool) (*vmEntry, e
 				return err
 			}
 		}
-		cfg, err := m.img.vmConfig(m.opts.HugePages)
+		cfg, err := m.img.vmConfig(m.opts.HugePages, nv.shape)
 		if err != nil {
 			return err
 		}
@@ -350,9 +391,16 @@ func (m *Manager) coldCreate(ctx context.Context, baseBuilder bool) (*vmEntry, e
 	return e, nil
 }
 
-func (m *Manager) Restore(ctx context.Context, snapID string) (VMStatus, error) {
+// o.Shapeはスナップショットの値固定, 指定不可
+func (m *Manager) Restore(ctx context.Context, snapID string, o CreateOptions) (VMStatus, error) {
 	if !validID("snap", snapID) {
 		return VMStatus{}, ErrNotFound
+	}
+	if o.Shape != nil {
+		return VMStatus{}, fmt.Errorf("shape cannot be changed when restoring a snapshot: %w", ErrInvalid)
+	}
+	if err := validateIdleTimeout(o.IdleTimeout); err != nil {
+		return VMStatus{}, err
 	}
 	m.snapMu.RLock()
 	defer m.snapMu.RUnlock()
@@ -364,12 +412,21 @@ func (m *Manager) Restore(ctx context.Context, snapID string) (VMStatus, error) 
 	if err != nil {
 		return VMStatus{}, err
 	}
-	return m.restoreFrom(ctx, filepath.Join(m.snapsDir(), snapID), snapID, gen)
+	nv := newVM{snapID: snapID, image: snap.Image, shape: snap.Shape, idleTimeout: o.IdleTimeout}
+	return m.restoreFrom(ctx, filepath.Join(m.snapsDir(), snapID), gen, nv)
 }
 
-func (m *Manager) restoreFrom(ctx context.Context, sdir, snapID string, gen *generation) (VMStatus, error) {
+type newVM struct {
+	snapID      string
+	baseBuilder bool
+	image       ImageInfo
+	shape       Shape
+	idleTimeout *int
+}
+
+func (m *Manager) restoreFrom(ctx context.Context, sdir string, gen *generation, nv newVM) (VMStatus, error) {
 	start := time.Now()
-	e, err := m.newVMDir(snapID, false, gen.info)
+	e, err := m.newVMDir(nv)
 	if err != nil {
 		return VMStatus{}, err
 	}
@@ -441,13 +498,21 @@ func (m *Manager) resumeFrom(ctx context.Context, e *vmEntry, sdir string) error
 	return err
 }
 
-func (m *Manager) newVMDir(snapID string, baseBuilder bool, image ImageInfo) (*vmEntry, error) {
+func (m *Manager) newVMDir(nv newVM) (*vmEntry, error) {
 	id := newID("vm")
 	dir := filepath.Join(m.vmsDir(), id)
 	if err := createSubvolume(dir); err != nil {
 		return nil, err
 	}
-	e := &vmEntry{vm: VM{ID: id, CreatedAt: time.Now().UTC(), SnapshotID: snapID, BaseBuilder: baseBuilder, Image: image}, dir: dir}
+	e := &vmEntry{vm: VM{
+		ID:          id,
+		CreatedAt:   time.Now().UTC(),
+		SnapshotID:  nv.snapID,
+		BaseBuilder: nv.baseBuilder,
+		Image:       nv.image,
+		Shape:       nv.shape,
+		IdleTimeout: nv.idleTimeout,
+	}, dir: dir}
 	if err := setNoCOW(dir); err != nil {
 		deleteSubvolume(dir)
 		return nil, err
@@ -909,7 +974,7 @@ func (m *Manager) CreateSnapshot(ctx context.Context, id string) (Snapshot, erro
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	snap := Snapshot{ID: newID("snap"), VMID: id, CreatedAt: time.Now().UTC(), Image: e.vm.Image}
+	snap := Snapshot{ID: newID("snap"), VMID: id, CreatedAt: time.Now().UTC(), Image: e.vm.Image, Shape: e.vm.Shape}
 	sdir := filepath.Join(m.snapsDir(), snap.ID)
 	m.snapMu.Lock()
 	defer m.snapMu.Unlock()

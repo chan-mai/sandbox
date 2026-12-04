@@ -42,13 +42,21 @@ func main() {
 	base := flag.Bool("base", true, "create new VMs by restoring a base snapshot built in the background at startup")
 	gcRootDir := flag.String("gc-root-dir", "/nix/var/nix/gcroots/sandbox", "directory for nix gc roots of image generations in use, empty disables")
 	jailUIDBase := flag.Int("jail-uid-base", 900000, "first uid/gid assigned to jailed firecracker processes, one per VM")
+	shapes := flag.String("shapes", "", "comma separated <vcpus>x<memory_mib> allowed for new VMs besides the image default, e.g. 2x4096,4x8192")
+	previewDomain := flag.String("preview-domain", "localhost", "domain for port previews served at p<port>-<vm-id>.<domain>, empty disables")
 	idleHibernate := flag.Duration("idle-hibernate", 30*time.Minute, "hibernate running VMs that show no guest activity for this long, 0 disables")
 	flag.Parse()
 
 	if *tokenFile == "" {
 		*tokenFile = filepath.Join(*stateDir, "api-token")
 	}
-	if err := run(log, *imagePath, *stateDir, *listen, *tokenFile, sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate, GCRootDir: *gcRootDir, JailUIDBase: *jailUIDBase}); err != nil {
+	shapeList, err := sandbox.ParseShapes(*shapes)
+	if err != nil {
+		log.Error("invalid -shapes", "err", err)
+		os.Exit(2)
+	}
+	opts := sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate, GCRootDir: *gcRootDir, JailUIDBase: *jailUIDBase, Shapes: shapeList}
+	if err := run(log, *imagePath, *stateDir, *listen, *tokenFile, *previewDomain, opts); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
@@ -73,7 +81,7 @@ func runUffdHandler(log *slog.Logger, args []string) error {
 	return uffd.Serve(context.Background(), ln, mem, log, uffd.Options{AcceptTimeout: time.Minute})
 }
 
-func run(log *slog.Logger, imagePath, stateDir, listen, tokenFile string, opts sandbox.Options) error {
+func run(log *slog.Logger, imagePath, stateDir, listen, tokenFile, previewDomain string, opts sandbox.Options) error {
 	if imagePath == "" {
 		return errors.New("-image is required")
 	}
@@ -88,7 +96,7 @@ func run(log *slog.Logger, imagePath, stateDir, listen, tokenFile string, opts s
 
 	srv := &http.Server{
 		Addr:              listen,
-		Handler:           api.New(m, auth, log),
+		Handler:           api.New(m, auth, log, previewDomain),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

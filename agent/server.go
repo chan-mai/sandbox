@@ -37,6 +37,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("DELETE /files", s.deleteFile)
 	mux.HandleFunc("GET /stat", s.stat)
 	mux.HandleFunc("GET /activity", s.activity)
+	mux.HandleFunc("GET /forward", s.forward)
 	return s.logRequests(mux)
 }
 

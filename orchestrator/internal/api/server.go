@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/chan-mai/sandbox-image/orchestrator/internal/sandbox"
@@ -17,10 +19,12 @@ type Server struct {
 	m    *sandbox.Manager
 	auth *Auth
 	log  *slog.Logger
+	// 空でポートのプレビュー無効
+	previewDomain string
 }
 
-func New(m *sandbox.Manager, auth *Auth, log *slog.Logger) http.Handler {
-	s := &Server{m: m, auth: auth, log: log}
+func New(m *sandbox.Manager, auth *Auth, log *slog.Logger, previewDomain string) http.Handler {
+	s := &Server{m: m, auth: auth, log: log, previewDomain: strings.ToLower(strings.Trim(previewDomain, "."))}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/vms", s.createVM)
 	mux.HandleFunc("GET /v1/vms", s.listVMs)
@@ -37,6 +41,7 @@ func New(m *sandbox.Manager, auth *Auth, log *slog.Logger) http.Handler {
 	mux.HandleFunc("DELETE /v1/snapshots/{id}", s.deleteSnapshot)
 	mux.HandleFunc("POST /v1/snapshots/{id}/restore", s.restoreSnapshot)
 	mux.HandleFunc("POST /v1/vms/{id}/access", s.createAccess)
+	mux.HandleFunc("POST /v1/vms/{id}/ports/{port}/access", s.createPortAccess)
 	mux.HandleFunc("GET /v1/images", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, m.ListImages())
 	})
@@ -47,11 +52,50 @@ func New(m *sandbox.Manager, auth *Auth, log *slog.Logger) http.Handler {
 	root.HandleFunc("/vms/{id}/desktop/", s.proxyVM("desktop", sandbox.DesktopPort))
 	root.HandleFunc("/vms/{id}/cdp/", s.proxyVM("cdp", sandbox.CDPPort))
 	root.HandleFunc("/vms/{id}/agent/", s.proxyVM("agent", sandbox.AgentPort))
-	return s.logRequests(root)
+	return s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, port, ok := s.previewTarget(r.Host); ok {
+			s.proxyPreview(w, r, id, port)
+			return
+		}
+		root.ServeHTTP(w, r)
+	}))
+}
+
+type createRequest struct {
+	VCPUs       *int `json:"vcpus"`
+	MemoryMiB   *int `json:"memory_mib"`
+	IdleTimeout *int `json:"idle_timeout"`
+}
+
+// 本文なし時は既定値, 片方のみ指定時は残りに既定値
+func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request) (sandbox.CreateOptions, bool) {
+	var req createRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, errorBody("invalid request body: "+err.Error()))
+		return sandbox.CreateOptions{}, false
+	}
+	o := sandbox.CreateOptions{IdleTimeout: req.IdleTimeout}
+	if req.VCPUs != nil || req.MemoryMiB != nil {
+		shape := s.m.DefaultShape()
+		if req.VCPUs != nil {
+			shape.VCPUs = *req.VCPUs
+		}
+		if req.MemoryMiB != nil {
+			shape.MemoryMiB = *req.MemoryMiB
+		}
+		o.Shape = &shape
+	}
+	return o, true
 }
 
 func (s *Server) createVM(w http.ResponseWriter, r *http.Request) {
-	st, err := s.m.Create(r.Context())
+	o, ok := s.decodeCreate(w, r)
+	if !ok {
+		return
+	}
+	st, err := s.m.Create(r.Context(), o)
 	if err != nil {
 		s.writeError(w, err)
 		return
@@ -60,7 +104,11 @@ func (s *Server) createVM(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) restoreSnapshot(w http.ResponseWriter, r *http.Request) {
-	st, err := s.m.Restore(r.Context(), r.PathValue("id"))
+	o, ok := s.decodeCreate(w, r)
+	if !ok {
+		return
+	}
+	st, err := s.m.Restore(r.Context(), r.PathValue("id"), o)
 	if err != nil {
 		s.writeError(w, err)
 		return
@@ -160,6 +208,8 @@ func (s *Server) writeError(w http.ResponseWriter, err error) {
 		code = http.StatusNotFound
 	case errors.Is(err, sandbox.ErrConflict):
 		code = http.StatusConflict
+	case errors.Is(err, sandbox.ErrInvalid):
+		code = http.StatusBadRequest
 	case errors.Is(err, sandbox.ErrNoCapacity):
 		code = http.StatusServiceUnavailable
 	case errors.Is(err, context.DeadlineExceeded):

@@ -54,7 +54,7 @@ func LoadImage(path string) (*Image, error) {
 	return &img, nil
 }
 
-func (img *Image) vmConfig(hugePages string) ([]byte, error) {
+func (img *Image) vmConfig(hugePages string, shape Shape) ([]byte, error) {
 	var cfg map[string]any
 	if err := json.Unmarshal(img.Config, &cfg); err != nil {
 		return nil, fmt.Errorf("parse firecracker config: %w", err)
@@ -63,11 +63,13 @@ func (img *Image) vmConfig(hugePages string) ([]byte, error) {
 	if img.Network == nil {
 		delete(cfg, "network-interfaces")
 	}
+	mc, ok := cfg["machine-config"].(map[string]any)
+	if !ok {
+		return nil, errors.New("firecracker config has no machine-config")
+	}
+	mc["vcpu_count"] = shape.VCPUs
+	mc["mem_size_mib"] = shape.MemoryMiB
 	if hugePages != "" {
-		mc, ok := cfg["machine-config"].(map[string]any)
-		if !ok {
-			return nil, errors.New("firecracker config has no machine-config")
-		}
 		mc["huge_pages"] = hugePages
 	}
 	return json.MarshalIndent(cfg, "", "  ")

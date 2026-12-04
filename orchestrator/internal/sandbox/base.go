@@ -28,12 +28,13 @@ type baseInfo struct {
 
 func (m *Manager) basesDir() string { return filepath.Join(m.root, "bases") }
 
-// image.json, huge_pages変更時に別キー
-func (m *Manager) baseKey() (string, error) {
+// image.json, huge_pages, shape変更時に別キー
+func (m *Manager) baseKey(shape Shape) (string, error) {
 	data, err := json.Marshal(struct {
 		Image     *Image
 		HugePages string
-	}{m.img, m.opts.HugePages})
+		Shape     Shape
+	}{m.img, m.opts.HugePages, shape})
 	if err != nil {
 		return "", err
 	}
@@ -48,9 +49,13 @@ func (m *Manager) initBase() error {
 	if err := setNoCOW(m.basesDir()); err != nil {
 		return err
 	}
-	key, err := m.baseKey()
-	if err != nil {
-		return err
+	keys := map[string]Shape{}
+	for _, s := range m.allowedShapes() {
+		key, err := m.baseKey(s)
+		if err != nil {
+			return err
+		}
+		keys[key] = s
 	}
 	entries, err := os.ReadDir(m.basesDir())
 	if err != nil {
@@ -58,9 +63,9 @@ func (m *Manager) initBase() error {
 	}
 	for _, ent := range entries {
 		dir := filepath.Join(m.basesDir(), ent.Name())
-		if ent.Name() == key {
+		if s, ok := keys[ent.Name()]; ok {
 			if _, err := os.Stat(filepath.Join(dir, baseFile)); err == nil {
-				m.base = dir
+				m.bases[s.String()] = dir
 				continue
 			}
 		}
@@ -72,38 +77,39 @@ func (m *Manager) initBase() error {
 	return nil
 }
 
-func (m *Manager) ensureBase() {
+func (m *Manager) ensureBase(shape Shape) {
 	if !m.opts.Base {
 		return
 	}
+	name := shape.String()
 	m.baseMu.Lock()
-	if m.base != "" || m.baseBuilding {
+	if m.bases[name] != "" || m.baseBuilding[name] {
 		m.baseMu.Unlock()
 		return
 	}
-	m.baseBuilding = true
+	m.baseBuilding[name] = true
 	m.baseMu.Unlock()
 	go func() {
 		start := time.Now()
-		dir, err := m.buildBase(context.Background())
+		dir, err := m.buildBase(context.Background(), shape)
 		m.baseMu.Lock()
-		m.baseBuilding = false
+		delete(m.baseBuilding, name)
 		if err == nil {
-			m.base = dir
+			m.bases[name] = dir
 		}
 		m.baseMu.Unlock()
 		if err != nil {
-			m.log.Error("build base snapshot", "err", err)
+			m.log.Error("build base snapshot", "shape", name, "err", err)
 			return
 		}
-		m.log.Info("base snapshot ready", "dir", dir, "elapsed", time.Since(start))
+		m.log.Info("base snapshot ready", "shape", name, "dir", dir, "elapsed", time.Since(start))
 	}()
 }
 
-func (m *Manager) buildBase(ctx context.Context) (string, error) {
+func (m *Manager) buildBase(ctx context.Context, shape Shape) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, baseBuildTimeout)
 	defer cancel()
-	key, err := m.baseKey()
+	key, err := m.baseKey(shape)
 	if err != nil {
 		return "", err
 	}
@@ -113,7 +119,7 @@ func (m *Manager) buildBase(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	e, err := m.coldCreate(ctx, true)
+	e, err := m.coldCreate(ctx, newVM{baseBuilder: true, image: m.current.info, shape: shape})
 	if err != nil {
 		return "", err
 	}

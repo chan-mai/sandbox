@@ -31,14 +31,9 @@ func (s *Server) createAccess(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, err)
 		return
 	}
-	ttl := defaultAccessTTL
-	if v := r.URL.Query().Get("ttl"); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil || d <= 0 || d > maxAccessTTL {
-			writeJSON(w, http.StatusBadRequest, errorBody("ttl must be a duration between 0 and "+maxAccessTTL.String()))
-			return
-		}
-		ttl = d
+	ttl, ok := s.accessTTL(w, r)
+	if !ok {
+		return
 	}
 	token, exp := s.auth.IssueAccess(id, ttl, time.Now())
 	base := scheme(r, "http") + "://" + r.Host + vmPrefix(id)
@@ -51,6 +46,19 @@ func (s *Server) createAccess(w http.ResponseWriter, r *http.Request) {
 		CDPURL:   base + "cdp",
 		AgentURL: base + "agent",
 	})
+}
+
+func (s *Server) accessTTL(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
+	v := r.URL.Query().Get("ttl")
+	if v == "" {
+		return defaultAccessTTL, true
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 || d > maxAccessTTL {
+		writeJSON(w, http.StatusBadRequest, errorBody("ttl must be a duration between 0 and "+maxAccessTTL.String()))
+		return 0, false
+	}
+	return d, true
 }
 
 func vmPrefix(id string) string { return "/vms/" + id + "/" }

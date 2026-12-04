@@ -48,6 +48,35 @@ func DialVsock(ctx context.Context, udsPath string, port uint32) (net.Conn, erro
 	return &vsockConn{Conn: conn, r: br}, nil
 }
 
+// ゲストエージェント経由でゲスト内127.0.0.1:portへ接続
+func DialGuestTCP(ctx context.Context, udsPath string, port int) (net.Conn, error) {
+	conn, err := DialVsock(ctx, udsPath, AgentPort)
+	if err != nil {
+		return nil, err
+	}
+	vc := conn.(*vsockConn)
+	if deadline, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(deadline)
+	}
+	if _, err := fmt.Fprintf(conn, "GET /forward?port=%d HTTP/1.1\r\nHost: agent\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n", port); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	resp, err := http.ReadResponse(vc.r, nil)
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("guest forward: %w", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		resp.Body.Close()
+		conn.Close()
+		return nil, fmt.Errorf("guest forward to port %d: %s: %s", port, resp.Status, strings.TrimSpace(string(body)))
+	}
+	conn.SetDeadline(time.Time{})
+	return vc, nil
+}
+
 // in: nil時は本文なし
 func doJSON(ctx context.Context, udsPath string, port uint32, method, path string, in, out any) error {
 	var body io.Reader
