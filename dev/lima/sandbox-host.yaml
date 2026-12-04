@@ -50,6 +50,8 @@ provision:
     experimental-features = nix-command flakes
     trusted-users = root {{.User}}
     max-jobs = auto
+    # dev/lima/attic-up.shが生成
+    !include /etc/nix/attic.conf
     EOF
     systemctl restart nix-daemon
 
