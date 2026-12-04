@@ -30,7 +30,7 @@ func New(m *sandbox.Manager, auth *Auth, log *slog.Logger, previewDomain string)
 	mux.HandleFunc("GET /v1/vms", s.listVMs)
 	mux.HandleFunc("GET /v1/vms/{id}", s.getVM)
 	mux.HandleFunc("DELETE /v1/vms/{id}", s.deleteVM)
-	mux.HandleFunc("POST /v1/vms/{id}/start", s.vmAction(m.Start))
+	mux.HandleFunc("POST /v1/vms/{id}/start", s.startVM)
 	mux.HandleFunc("POST /v1/vms/{id}/stop", s.vmAction(m.Stop))
 	mux.HandleFunc("POST /v1/vms/{id}/pause", s.vmAction(m.Pause))
 	mux.HandleFunc("POST /v1/vms/{id}/resume", s.vmAction(m.Resume))
@@ -158,6 +158,15 @@ func (s *Server) deleteVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) startVM(w http.ResponseWriter, r *http.Request) {
+	st, err := s.m.Start(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	s.respondVM(w, r, st, http.StatusOK)
 }
 
 func (s *Server) vmAction(fn func(context.Context, string) (sandbox.VMStatus, error)) http.HandlerFunc {
