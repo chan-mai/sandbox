@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,9 +22,13 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("not found")
-	ErrConflict = errors.New("conflict")
+	ErrNotFound   = errors.New("not found")
+	ErrConflict   = errors.New("conflict")
+	ErrNoCapacity = errors.New("insufficient host capacity")
 )
+
+// orchestrator自身を再実行するサブコマンド
+const UffdHandlerCommand = "uffd-handler"
 
 type State string
 
@@ -42,6 +47,8 @@ const (
 	vmFile         = "vm.json"
 	snapshotFile   = "snapshot.json"
 	consoleLog     = "console.log"
+	uffdSocket     = "uffd.sock"
+	uffdLog        = "uffd.log"
 	vmStateFile    = "vmstate"
 	memoryFile     = "memory"
 	apiWaitTimeout = 10 * time.Second
@@ -74,13 +81,21 @@ type vmEntry struct {
 	dir string
 }
 
+type Options struct {
+	// 新規VMのmachine-config.huge_pages, 空はimage.jsonの値
+	HugePages string
+}
+
 type Manager struct {
 	img  *Image
 	root string
 	log  *slog.Logger
+	opts Options
+	exe  string
 
-	mu  sync.Mutex
-	vms map[string]*vmEntry
+	mu       sync.Mutex
+	vms      map[string]*vmEntry
+	hugeUsed map[string]int
 
 	snapMu sync.RWMutex
 	snaps  map[string]*Snapshot
@@ -99,13 +114,25 @@ func newID(prefix string) string {
 	return prefix + "-" + hex.EncodeToString(b)
 }
 
-func NewManager(img *Image, root string, log *slog.Logger) (*Manager, error) {
+func NewManager(img *Image, root string, log *slog.Logger, opts Options) (*Manager, error) {
+	switch opts.HugePages {
+	case "", "None", "Transparent", "2M":
+	default:
+		return nil, fmt.Errorf("unsupported huge pages mode %q", opts.HugePages)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
 	m := &Manager{
-		img:   img,
-		root:  root,
-		log:   log,
-		vms:   map[string]*vmEntry{},
-		snaps: map[string]*Snapshot{},
+		img:      img,
+		root:     root,
+		log:      log,
+		opts:     opts,
+		exe:      exe,
+		vms:      map[string]*vmEntry{},
+		hugeUsed: map[string]int{},
+		snaps:    map[string]*Snapshot{},
 	}
 	for _, d := range []string{m.vmsDir(), m.snapsDir()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -139,7 +166,13 @@ func (m *Manager) load() error {
 			m.log.Warn("skip vm directory", "dir", dir, "err", err)
 			continue
 		}
-		m.vms[vm.ID] = &vmEntry{vm: vm, dir: dir}
+		e := &vmEntry{vm: vm, dir: dir}
+		m.vms[vm.ID] = e
+		if processAlive(vm.PID, dir) {
+			if err := m.reserveHugePages(e, false); err != nil {
+				m.log.Warn("read hugepage usage", "vm", vm.ID, "err", err)
+			}
+		}
 	}
 	entries, err = os.ReadDir(m.snapsDir())
 	if err != nil {
@@ -184,7 +217,7 @@ func (m *Manager) Create(ctx context.Context) (VMStatus, error) {
 				return err
 			}
 		}
-		cfg, err := m.img.vmConfig()
+		cfg, err := m.img.vmConfig(m.opts.HugePages)
 		if err != nil {
 			return err
 		}
@@ -192,7 +225,10 @@ func (m *Manager) Create(ctx context.Context) (VMStatus, error) {
 	}()
 	if err == nil {
 		e.mu.Lock()
-		err = m.launch(ctx, e, true)
+		err = m.reserveHugePages(e, true)
+		if err == nil {
+			err = m.launch(ctx, e, true)
+		}
 		e.mu.Unlock()
 	}
 	if err != nil {
@@ -231,18 +267,30 @@ func (m *Manager) Restore(ctx context.Context, snapID string) (VMStatus, error) 
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		if err := m.reserveHugePages(e, true); err != nil {
+			return err
+		}
+		handler, err := m.startUffdHandler(e, filepath.Join(sdir, memoryFile))
+		if err != nil {
+			return err
+		}
 		if err := m.launch(ctx, e, false); err != nil {
+			handler.Kill()
 			return err
 		}
 		// ドライブ, vsockは相対パス, 上書き不要
-		return m.client(e).LoadSnapshot(ctx, firecracker.SnapshotLoadParams{
+		err = m.client(e).LoadSnapshot(ctx, firecracker.SnapshotLoadParams{
 			SnapshotPath: filepath.Join(sdir, vmStateFile),
 			MemBackend: firecracker.MemoryBackend{
-				BackendType: "File",
-				BackendPath: filepath.Join(sdir, memoryFile),
+				BackendType: "Uffd",
+				BackendPath: filepath.Join(e.dir, uffdSocket),
 			},
 			ResumeVM: true,
 		})
+		if err != nil {
+			handler.Kill()
+		}
+		return err
 	}()
 	if err != nil {
 		m.discard(e)
@@ -287,6 +335,75 @@ func (m *Manager) discard(e *vmEntry) {
 
 func (m *Manager) client(e *vmEntry) *firecracker.Client {
 	return firecracker.New(filepath.Join(e.dir, apiSocket))
+}
+
+// Firecracker接続前のlisten完了保証
+func (m *Manager) startUffdHandler(e *vmEntry, memPath string) (*os.Process, error) {
+	sock := filepath.Join(e.dir, uffdSocket)
+	if err := os.Remove(sock); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	ln.SetUnlinkOnClose(false)
+	lf, err := ln.File()
+	ln.Close()
+	if err != nil {
+		return nil, err
+	}
+	defer lf.Close()
+	logf, err := os.OpenFile(filepath.Join(e.dir, uffdLog), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	defer logf.Close()
+	cmd := exec.Command(m.exe, UffdHandlerCommand, "-mem", memPath)
+	cmd.Dir = e.dir
+	cmd.Stdout = logf
+	cmd.Stderr = logf
+	cmd.ExtraFiles = []*os.File{lf}
+	// orchestrator終了後のページフォルト処理継続
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start uffd handler: %w", err)
+	}
+	go cmd.Wait()
+	return cmd.Process, nil
+}
+
+// 呼び出し側でe.mu取得済み, プール超過時はMAP_NORESERVEで起動後SIGBUS
+func (m *Manager) reserveHugePages(e *vmEntry, check bool) error {
+	n, err := hugePagesFor(filepath.Join(e.dir, configFile))
+	if err != nil || n == 0 {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if check {
+		total, err := hugePagesTotal()
+		if err != nil {
+			return err
+		}
+		used := 0
+		for id, k := range m.hugeUsed {
+			if id != e.vm.ID {
+				used += k
+			}
+		}
+		if used+n > total {
+			return fmt.Errorf("vm %s needs %d hugepages but %d of %d are free: %w", e.vm.ID, n, total-used, total, ErrNoCapacity)
+		}
+	}
+	m.hugeUsed[e.vm.ID] = n
+	return nil
+}
+
+func (m *Manager) releaseHugePages(id string) {
+	m.mu.Lock()
+	delete(m.hugeUsed, id)
+	m.mu.Unlock()
 }
 
 // 呼び出し側でe.mu取得済み
@@ -360,6 +477,7 @@ func (m *Manager) kill(e *vmEntry) {
 		}
 	}
 	e.vm.PID = 0
+	m.releaseHugePages(e.vm.ID)
 }
 
 func (m *Manager) state(ctx context.Context, e *vmEntry) State {
@@ -456,6 +574,9 @@ func (m *Manager) Start(ctx context.Context, id string) (VMStatus, error) {
 	defer e.mu.Unlock()
 	if processAlive(e.vm.PID, e.dir) {
 		return VMStatus{}, fmt.Errorf("vm %s is already running: %w", id, ErrConflict)
+	}
+	if err := m.reserveHugePages(e, true); err != nil {
+		return VMStatus{}, err
 	}
 	if err := m.launch(ctx, e, true); err != nil {
 		m.kill(e)
@@ -597,7 +718,7 @@ func (m *Manager) ListSnapshots() []Snapshot {
 	return out
 }
 
-// 復帰済みVMはメモリファイルをmmap済み, 削除後も動作継続
+// 復帰済みVMのuffdハンドラがメモリファイルをmmap済み
 func (m *Manager) DeleteSnapshot(id string) error {
 	if !validID("snap", id) {
 		return ErrNotFound

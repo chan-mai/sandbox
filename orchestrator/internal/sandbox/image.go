@@ -43,13 +43,39 @@ func LoadImage(path string) (*Image, error) {
 }
 
 // NIC除外, TAP割り当て未実装
-func (img *Image) vmConfig() ([]byte, error) {
+func (img *Image) vmConfig(hugePages string) ([]byte, error) {
 	var cfg map[string]any
 	if err := json.Unmarshal(img.Config, &cfg); err != nil {
 		return nil, fmt.Errorf("parse firecracker config: %w", err)
 	}
 	delete(cfg, "network-interfaces")
+	if hugePages != "" {
+		mc, ok := cfg["machine-config"].(map[string]any)
+		if !ok {
+			return nil, errors.New("firecracker config has no machine-config")
+		}
+		mc["huge_pages"] = hugePages
+	}
 	return json.MarshalIndent(cfg, "", "  ")
+}
+
+type machineConfig struct {
+	MemSizeMiB int    `json:"mem_size_mib"`
+	HugePages  string `json:"huge_pages"`
+}
+
+// 2MiB hugepage必要数
+func hugePagesFor(configPath string) (int, error) {
+	var cfg struct {
+		MachineConfig machineConfig `json:"machine-config"`
+	}
+	if err := readJSON(configPath, &cfg); err != nil {
+		return 0, err
+	}
+	if cfg.MachineConfig.HugePages != "2M" {
+		return 0, nil
+	}
+	return cfg.MachineConfig.MemSizeMiB / 2, nil
 }
 
 func isPlainFileName(name string) bool {

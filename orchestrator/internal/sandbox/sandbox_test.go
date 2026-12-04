@@ -36,7 +36,7 @@ func TestLoadImageAndVMConfigDropsNetwork(t *testing.T) {
 	if len(img.Volumes) != 1 || img.Volumes[0].SizeMiB != 16 {
 		t.Fatalf("unexpected volumes: %+v", img.Volumes)
 	}
-	data, err := img.vmConfig()
+	data, err := img.vmConfig("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +49,42 @@ func TestLoadImageAndVMConfigDropsNetwork(t *testing.T) {
 	}
 	if _, ok := cfg["machine-config"]; !ok {
 		t.Error("machine-config should be kept")
+	}
+}
+
+func TestVMConfigHugePages(t *testing.T) {
+	img, err := LoadImage(writeImage(t, `{
+		"firecracker": "/fc",
+		"config": {"machine-config": {"vcpu_count": 2, "mem_size_mib": 4096}},
+		"volumes": []
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		hugePages string
+		want      int
+	}{
+		{"", 0},
+		{"None", 0},
+		{"2M", 2048},
+	}
+	for _, c := range cases {
+		data, err := img.vmConfig(c.hugePages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := hugePagesFor(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Errorf("huge_pages %q: got %d pages, want %d", c.hugePages, got, c.want)
+		}
 	}
 }
 

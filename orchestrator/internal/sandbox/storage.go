@@ -12,6 +12,8 @@ import (
 // _IOW(0x94, 9, int)
 const ficlone = 0x40049409
 
+const hugePagesPool = "/sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages"
+
 func run(name string, args ...string) error {
 	var stderr bytes.Buffer
 	cmd := exec.Command(name, args...)
@@ -95,4 +97,12 @@ func processAlive(pid int, dir string) bool {
 	// PID再利用時の誤判定防止
 	cwd, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/cwd")
 	return err == nil && cwd == dir
+}
+
+func hugePagesTotal() (int, error) {
+	data, err := os.ReadFile(hugePagesPool)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(string(bytes.TrimSpace(data)))
 }

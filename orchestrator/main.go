@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,22 +14,51 @@ import (
 
 	"github.com/chan-mai/sandbox-image/orchestrator/internal/api"
 	"github.com/chan-mai/sandbox-image/orchestrator/internal/sandbox"
+	"github.com/chan-mai/sandbox-image/orchestrator/internal/uffd"
 )
 
 func main() {
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if len(os.Args) > 1 && os.Args[1] == sandbox.UffdHandlerCommand {
+		if err := runUffdHandler(log, os.Args[2:]); err != nil {
+			log.Error("uffd handler failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	imagePath := flag.String("image", "", "path to image.json built by the flake package \"image\"")
 	stateDir := flag.String("state-dir", "/var/lib/sandbox", "directory for VM and snapshot data (must be on btrfs)")
 	listen := flag.String("listen", "127.0.0.1:7070", "HTTP API listen address")
+	hugePages := flag.String("huge-pages", "2M", "machine-config huge_pages for new VMs: None, Transparent, 2M or empty for the value in image.json")
 	flag.Parse()
 
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if err := run(log, *imagePath, *stateDir, *listen); err != nil {
+	if err := run(log, *imagePath, *stateDir, *listen, sandbox.Options{HugePages: *hugePages}); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger, imagePath, stateDir, listen string) error {
+// listenerはfd 3でorchestratorから継承
+func runUffdHandler(log *slog.Logger, args []string) error {
+	fs := flag.NewFlagSet(sandbox.UffdHandlerCommand, flag.ExitOnError)
+	memPath := fs.String("mem", "", "snapshot memory file")
+	fs.Parse(args)
+	if *memPath == "" {
+		return errors.New("-mem is required")
+	}
+	l, err := net.FileListener(os.NewFile(3, "uffd-listener"))
+	if err != nil {
+		return err
+	}
+	ln, ok := l.(*net.UnixListener)
+	if !ok {
+		return errors.New("fd 3 is not a unix socket listener")
+	}
+	return uffd.Serve(context.Background(), ln, *memPath, log, uffd.Options{AcceptTimeout: time.Minute})
+}
+
+func run(log *slog.Logger, imagePath, stateDir, listen string, opts sandbox.Options) error {
 	if imagePath == "" {
 		return errors.New("-image is required")
 	}
@@ -36,7 +66,7 @@ func run(log *slog.Logger, imagePath, stateDir, listen string) error {
 	if err != nil {
 		return err
 	}
-	m, err := sandbox.NewManager(img, stateDir, log)
+	m, err := sandbox.NewManager(img, stateDir, log, opts)
 	if err != nil {
 		return err
 	}

@@ -147,6 +147,8 @@ func (s *Server) writeError(w http.ResponseWriter, err error) {
 		code = http.StatusNotFound
 	case errors.Is(err, sandbox.ErrConflict):
 		code = http.StatusConflict
+	case errors.Is(err, sandbox.ErrNoCapacity):
+		code = http.StatusServiceUnavailable
 	case errors.Is(err, context.DeadlineExceeded):
 		code = http.StatusGatewayTimeout
 	}

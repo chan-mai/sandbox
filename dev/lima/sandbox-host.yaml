@@ -34,6 +34,9 @@ provision:
     apt-get install -y btrfs-progs nftables socat jq curl xz-utils
     # nested guestのstage-2 fault削減
     echo always > /sys/kernel/mm/transparent_hugepage/enabled
+    # orchestratorの2MiB hugepage VM 2台分, 起動直後確保で断片化回避
+    echo vm.nr_hugepages=4096 > /etc/sysctl.d/80-sandbox-hugepages.conf
+    sysctl -p /etc/sysctl.d/80-sandbox-hugepages.conf
     echo vhost_vsock > /etc/modules-load.d/vhost_vsock.conf
     modprobe vhost_vsock
     usermod -aG kvm "{{.User}}"
