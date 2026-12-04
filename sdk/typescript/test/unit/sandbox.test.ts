@@ -67,7 +67,7 @@ beforeEach(async () => {
 			return;
 		}
 		if (path === '/vms/vm-0123abcd/agent/desktop/screen') return json(200, { width: 1920, height: 1080 });
-		if (/^\/vms\/vm-0123abcd\/agent\/desktop\/(move|click|scroll|type|press)$/.test(path)) {
+		if (/^\/vms\/vm-0123abcd\/agent\/desktop\/(move|click|scroll|type|press|paste)$/.test(path)) {
 			res.writeHead(204).end();
 			return;
 		}
@@ -166,6 +166,7 @@ describe('Sandbox', () => {
 		await sb.desktop.scroll({ dy: 3 });
 		await sb.desktop.type('Hello');
 		await sb.desktop.press('Ctrl+L');
+		await sb.desktop.paste('日本語', { key: 'Ctrl+Shift+V' });
 		const calls = requests.filter(r => r.url.includes('/agent/desktop/'));
 		expect(calls.map(r => `${r.method} ${r.url.replace('/vms/vm-0123abcd/agent', '')} ${r.body}`)).toEqual([
 			'GET /desktop/screenshot ',
@@ -176,6 +177,7 @@ describe('Sandbox', () => {
 			'POST /desktop/scroll {"dy":3}',
 			'POST /desktop/type {"text":"Hello"}',
 			'POST /desktop/press {"key":"Ctrl+L"}',
+			'POST /desktop/paste {"text":"日本語","key":"Ctrl+Shift+V"}',
 		]);
 		expect(calls.every(r => r.authorization === 'Bearer access-1')).toBe(true);
 	});

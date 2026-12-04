@@ -96,7 +96,7 @@ describe('サンドボックスの一連の操作', { timeout: 180_000 }, () => 
 		}
 	});
 
-	it('IMEのローマ字入力で日本語を入力, ASCII以外のtypeは拒否', async () => {
+	it('IMEのローマ字入力とクリップボード経由の貼付けで日本語を入力, ASCII以外のtypeは拒否', async () => {
 		await expect(sandbox.desktop.type('日本語')).rejects.toMatchObject({ status: 400 });
 		const browser = await sandbox.browser.connect();
 		try {
@@ -111,6 +111,10 @@ describe('サンドボックスの一連の操作', { timeout: 180_000 }, () => 
 			await sandbox.desktop.press('Ctrl+Space');
 			await sandbox.desktop.type('abc');
 			await expect.poll(() => page.inputValue('#q')).toBe('にほんごabc');
+
+			await page.fill('#q', '');
+			await sandbox.desktop.paste('日本語テスト é 漢字かな交じり');
+			await expect.poll(() => page.inputValue('#q')).toBe('日本語テスト é 漢字かな交じり');
 			await page.close();
 		} finally {
 			await browser.close();

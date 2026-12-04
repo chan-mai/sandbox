@@ -20,6 +20,7 @@ func main() {
 	display := flag.String("display", ":0", "DISPLAY passed to commands")
 	xdotool := flag.String("xdotool", "xdotool", "xdotool binary for pointer and keyboard input")
 	ffmpeg := flag.String("ffmpeg", "ffmpeg", "ffmpeg binary with x11grab for screenshots and recordings")
+	xclip := flag.String("xclip", "xclip", "xclip binary for pasting text through the clipboard")
 	recordingsDir := flag.String("recordings-dir", "", "directory for desktop recordings, defaults under -home")
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -50,6 +51,7 @@ func main() {
 		JobsCgroup:    cg,
 		Xdotool:       *xdotool,
 		FFmpeg:        *ffmpeg,
+		Xclip:         *xclip,
 		RecordingsDir: *recordingsDir,
 		Inhibitors:    busctlInhibitors,
 	}, log: log}

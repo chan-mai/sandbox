@@ -370,6 +370,11 @@ export class SandboxDesktop {
 		await this.#sb.agent<void>('POST', '/desktop/press', { key });
 	}
 
+	// 一括入力, クリップボード上書き, keyは貼付けキー(既定Ctrl+V)
+	async paste(text: string, opts: { key?: string } = {}): Promise<void> {
+		await this.#sb.agent<void>('POST', '/desktop/paste', { text, ...opts });
+	}
+
 	async startRecording(opts: RecordingOptions = {}): Promise<Recording> {
 		return new Recording(this.#sb, await this.#sb.agent<RecordingInfo>('POST', '/desktop/recordings', opts));
 	}

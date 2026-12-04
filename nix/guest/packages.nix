@@ -63,5 +63,6 @@
     ffmpeg-full
     imagemagick
     xdotool
+    xclip
   ];
 }

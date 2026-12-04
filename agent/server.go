@@ -22,6 +22,7 @@ type config struct {
 	JobsCgroup string
 	Xdotool    string
 	FFmpeg     string
+	Xclip      string
 	// 空でHOME配下
 	RecordingsDir string
 	Inhibitors    func(context.Context) ([]inhibitor, error)
@@ -31,6 +32,7 @@ type server struct {
 	cfg  config
 	log  *slog.Logger
 	desk desktop
+	clip clipboard
 }
 
 func (s *server) handler() http.Handler {
@@ -50,6 +52,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /desktop/scroll", s.pointer(scrollArgs))
 	mux.HandleFunc("POST /desktop/type", s.typeText)
 	mux.HandleFunc("POST /desktop/press", s.pressKey)
+	mux.HandleFunc("POST /desktop/paste", s.paste)
 	mux.HandleFunc("POST /desktop/recordings", s.startRecording)
 	mux.HandleFunc("GET /desktop/recordings", s.listRecordings)
 	mux.HandleFunc("GET /desktop/recordings/{id}", s.getRecording)

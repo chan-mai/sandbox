@@ -233,3 +233,50 @@ func TestAdoptRecordingAfterRestart(t *testing.T) {
 		t.Errorf("output = %q", data)
 	}
 }
+
+func TestPaste(t *testing.T) {
+	dir := t.TempDir()
+	clip := filepath.Join(dir, "clip")
+	// 実xclip同様, 入力時は所有権保持のため常駐
+	xclip, xlog := fakeCommand(t, "PATH='"+os.Getenv("PATH")+"'\n"+
+		`if [ "$1" = -o ]; then [ -f `+clip+` ] && cat `+clip+`; exit 0; fi; cat > `+clip+`.tmp; mv `+clip+`.tmp `+clip+`; exec sleep 60`)
+	xdo, dlog := fakeCommand(t, "")
+	ts, _, s := newTestServerFull(t, func(c *config) {
+		c.Xclip = xclip
+		c.Xdotool = xdo
+	})
+	t.Cleanup(func() {
+		if s.clip.owner != nil {
+			s.clip.owner.Process.Kill()
+		}
+	})
+
+	for _, c := range []struct {
+		body string
+		code int
+	}{
+		{`{"text":"日本語テスト é\n-x"}`, 204},
+		{`{"text":"second","key":"Ctrl+Shift+V"}`, 204},
+		{`{"text":""}`, 400},
+		{`{"text":"a","key":"--help"}`, 400},
+	} {
+		if code, body, _ := do(t, http.MethodPost, ts.URL+"/desktop/paste", strings.NewReader(c.body)); code != c.code {
+			t.Errorf("%s: %d %s", c.body, code, body)
+		}
+	}
+	if data, _ := os.ReadFile(clip); string(data) != "second" {
+		t.Errorf("clipboard = %q", data)
+	}
+	if got := readLog(t, dlog); strings.Join(got, "\n") != "key --clearmodifiers ctrl+v\nkey --clearmodifiers ctrl+shift+v" {
+		t.Errorf("xdotool calls: %q", got)
+	}
+	inputs := 0
+	for _, l := range readLog(t, xlog) {
+		if strings.HasSuffix(l, "-i") {
+			inputs++
+		}
+	}
+	if inputs != 2 {
+		t.Errorf("xclip input calls = %d", inputs)
+	}
+}
