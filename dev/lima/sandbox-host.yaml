@@ -1,0 +1,60 @@
+minimumLimaVersion: 2.0.0
+
+base:
+- template:_images/ubuntu-26.04
+
+vmType: vz
+# Firecracker用KVM
+nestedVirtualization: true
+
+cpus: 8
+memory: 16GiB
+disk: 100GiB
+
+# mountsはup.shで設定
+mounts: []
+
+containerd:
+  system: false
+  user: false
+
+additionalDisks:
+- name: sandbox-host-data
+  format: true
+  fsType: btrfs
+  mountPoint: /var/lib/sandbox
+
+provision:
+- mode: system
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    export DEBIAN_FRONTEND=noninteractive HOME=/root
+    apt-get update
+    apt-get install -y btrfs-progs nftables socat jq curl xz-utils
+    # nested guestのstage-2 fault削減
+    echo always > /sys/kernel/mm/transparent_hugepage/enabled
+    echo vhost_vsock > /etc/modules-load.d/vhost_vsock.conf
+    modprobe vhost_vsock
+    usermod -aG kvm "{{.User}}"
+    if [ ! -x /nix/var/nix/profiles/default/bin/nix ]; then
+      curl --proto '=https' --tlsv1.2 -sSfL https://nixos.org/nix/install -o /tmp/nix-install
+      sh /tmp/nix-install --daemon --yes
+      rm -f /tmp/nix-install
+    fi
+    cat > /etc/nix/nix.conf <<'EOF'
+    build-users-group = nixbld
+    experimental-features = nix-command flakes
+    trusted-users = root {{.User}}
+    max-jobs = auto
+    EOF
+    systemctl restart nix-daemon
+
+probes:
+- mode: readiness
+  description: nix and kvm
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    test -x /nix/var/nix/profiles/default/bin/nix
+    test -c /dev/kvm
