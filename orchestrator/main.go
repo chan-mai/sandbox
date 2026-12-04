@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -34,24 +35,25 @@ func main() {
 	tokenFile := flag.String("token-file", "", "file holding the API bearer token, generated if missing (default: <state-dir>/api-token)")
 	hugePages := flag.String("huge-pages", "2M", "machine-config huge_pages for new VMs: None, Transparent, 2M or empty for the value in image.json")
 	base := flag.Bool("base", true, "create new VMs by restoring a base snapshot built in the background at startup")
+	idleHibernate := flag.Duration("idle-hibernate", 30*time.Minute, "hibernate running VMs that show no guest activity for this long, 0 disables")
 	flag.Parse()
 
 	if *tokenFile == "" {
 		*tokenFile = filepath.Join(*stateDir, "api-token")
 	}
-	if err := run(log, *imagePath, *stateDir, *listen, *tokenFile, sandbox.Options{HugePages: *hugePages, Base: *base}); err != nil {
+	if err := run(log, *imagePath, *stateDir, *listen, *tokenFile, sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate}); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
 }
 
-// listenerはfd 3でorchestratorから継承
+// fd 3: listener, fd 4: メモリファイル, orchestratorから継承
 func runUffdHandler(log *slog.Logger, args []string) error {
 	fs := flag.NewFlagSet(sandbox.UffdHandlerCommand, flag.ExitOnError)
-	memPath := fs.String("mem", "", "snapshot memory file")
 	fs.Parse(args)
-	if *memPath == "" {
-		return errors.New("-mem is required")
+	mem := os.NewFile(4, "snapshot-memory")
+	if _, err := mem.Stat(); err != nil {
+		return fmt.Errorf("fd 4 is not the snapshot memory file: %w", err)
 	}
 	l, err := net.FileListener(os.NewFile(3, "uffd-listener"))
 	if err != nil {
@@ -61,7 +63,7 @@ func runUffdHandler(log *slog.Logger, args []string) error {
 	if !ok {
 		return errors.New("fd 3 is not a unix socket listener")
 	}
-	return uffd.Serve(context.Background(), ln, *memPath, log, uffd.Options{AcceptTimeout: time.Minute})
+	return uffd.Serve(context.Background(), ln, mem, log, uffd.Options{AcceptTimeout: time.Minute})
 }
 
 func run(log *slog.Logger, imagePath, stateDir, listen, tokenFile string, opts sandbox.Options) error {

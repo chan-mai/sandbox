@@ -29,7 +29,15 @@ func newTestServer(t *testing.T) (*httptest.Server, string) {
 	}
 	home := t.TempDir()
 	s := &server{
-		cfg: config{Shell: bash, Home: home, Display: ":0"},
+		cfg: config{
+			Shell:      bash,
+			Home:       home,
+			Display:    ":0",
+			JobsCgroup: t.TempDir(),
+			Inhibitors: func(context.Context) ([]inhibitor, error) {
+				return []inhibitor{{Who: "test", Why: "job", PID: 1}}, nil
+			},
+		},
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	ts := httptest.NewServer(s.handler())
@@ -300,5 +308,73 @@ func TestPTYCloseKillsShell(t *testing.T) {
 	if !processGone(pid) {
 		syscall.Kill(pid, syscall.SIGKILL)
 		t.Error("shell survived client close")
+	}
+}
+
+func TestListJobsSkipsSelfAndExitedProcesses(t *testing.T) {
+	sleep := exec.Command("sleep", "30")
+	if err := sleep.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer sleep.Process.Kill()
+	exited := exec.Command("true")
+	exited.Run()
+
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "child")
+	os.Mkdir(sub, 0o755)
+	self := os.Getpid()
+	os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte(strconv.Itoa(self)+"\n"+strconv.Itoa(exited.Process.Pid)+"\n"), 0o644)
+	os.WriteFile(filepath.Join(sub, "cgroup.procs"), []byte(strconv.Itoa(sleep.Process.Pid)+"\n"), 0o644)
+
+	jobs, err := listJobs(dir, self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 || jobs[0].PID != sleep.Process.Pid || jobs[0].Command != "sleep 30" {
+		t.Errorf("jobs = %+v", jobs)
+	}
+}
+
+func TestParseInhibitorsKeepsIdleBlockOnly(t *testing.T) {
+	data := `{"type":"a(ssssuu)","data":[[` +
+		`["sleep","UPower","Pause device polling","delay",0,1052],` +
+		`["handle-power-key:handle-suspend-key","xfce4-power-manager","keys","block",0,977],` +
+		`["idle","test","job","block",0,1456],` +
+		`["sleep:idle","player","video","block",1000,2000],` +
+		`["idle","delayer","x","delay",0,3000]]]}`
+	got, err := parseInhibitors([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Who != "test" || got[0].PID != 1456 || got[1].Who != "player" {
+		t.Errorf("got %+v", got)
+	}
+	if got, err := parseInhibitors([]byte(`{"type":"a(ssssuu)","data":[[]]}`)); err != nil || len(got) != 0 {
+		t.Errorf("empty: %+v %v", got, err)
+	}
+}
+
+func TestReadCPUTimes(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "stat")
+	os.WriteFile(p, []byte("cpu  10 1 5 100 3 2 1 4 0 0\ncpu0 1 1 1 1 1 1 1 1 0 0\n"), 0o644)
+	got, err := readCPUTimes(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Busy != 23 || got.Total != 126 {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestActivityEndpoint(t *testing.T) {
+	ts, _ := newTestServer(t)
+	code, body, _ := do(t, http.MethodGet, ts.URL+"/activity", nil)
+	var res activityResponse
+	if err := json.Unmarshal(body, &res); err != nil {
+		t.Fatalf("%d %s", code, body)
+	}
+	if code != http.StatusOK || res.Jobs == nil || len(res.Jobs) != 0 || len(res.IdleInhibitors) != 1 || res.CPU.Total == 0 {
+		t.Errorf("%d %s", code, body)
 	}
 }

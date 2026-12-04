@@ -30,6 +30,7 @@ func New(m *sandbox.Manager, auth *Auth, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /v1/vms/{id}/stop", s.vmAction(m.Stop))
 	mux.HandleFunc("POST /v1/vms/{id}/pause", s.vmAction(m.Pause))
 	mux.HandleFunc("POST /v1/vms/{id}/resume", s.vmAction(m.Resume))
+	mux.HandleFunc("POST /v1/vms/{id}/hibernate", s.vmAction(m.Hibernate))
 	mux.HandleFunc("POST /v1/vms/{id}/snapshots", s.createSnapshot)
 	mux.HandleFunc("GET /v1/snapshots", s.listSnapshots)
 	mux.HandleFunc("GET /v1/snapshots/{id}", s.getSnapshot)

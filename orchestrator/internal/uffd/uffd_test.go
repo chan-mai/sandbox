@@ -84,6 +84,10 @@ func TestServeCopiesMemoryFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	memFile, err := os.Open(memPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	fd, mem := registeredMemory(t, size)
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, "uffd.sock"), Net: "unix"})
 	if err != nil {
@@ -93,7 +97,7 @@ func TestServeCopiesMemoryFile(t *testing.T) {
 	served := make(chan error, 1)
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	go func() {
-		served <- Serve(context.Background(), ln, memPath, log, Options{
+		served <- Serve(context.Background(), ln, memFile, log, Options{
 			AcceptTimeout:  5 * time.Second,
 			OnPrefetchDone: func() { close(done) },
 		})

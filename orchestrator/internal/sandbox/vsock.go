@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -43,6 +44,33 @@ func DialVsock(ctx context.Context, udsPath string, port uint32) (net.Conn, erro
 	}
 	conn.SetDeadline(time.Time{})
 	return &vsockConn{Conn: conn, r: br}, nil
+}
+
+func getJSON(ctx context.Context, udsPath string, port uint32, path string, v any) error {
+	conn, err := DialVsock(ctx, udsPath, port)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(deadline)
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://localhost"+path, nil)
+	if err != nil {
+		return err
+	}
+	if err := req.Write(conn); err != nil {
+		return err
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET %s: %s", path, resp.Status)
+	}
+	return json.NewDecoder(resp.Body).Decode(v)
 }
 
 func probeHTTP(ctx context.Context, udsPath string, port uint32, path string) bool {

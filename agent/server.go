@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -15,9 +16,11 @@ import (
 )
 
 type config struct {
-	Shell   string
-	Home    string
-	Display string
+	Shell      string
+	Home       string
+	Display    string
+	JobsCgroup string
+	Inhibitors func(context.Context) ([]inhibitor, error)
 }
 
 type server struct {
@@ -33,6 +36,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("PUT /files", s.putFile)
 	mux.HandleFunc("DELETE /files", s.deleteFile)
 	mux.HandleFunc("GET /stat", s.stat)
+	mux.HandleFunc("GET /activity", s.activity)
 	return s.logRequests(mux)
 }
 

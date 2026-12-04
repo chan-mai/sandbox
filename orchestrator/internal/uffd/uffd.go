@@ -57,7 +57,8 @@ type Options struct {
 	OnPrefetchDone func()
 }
 
-func Serve(ctx context.Context, ln *net.UnixListener, memPath string, log *slog.Logger, opts Options) error {
+func Serve(ctx context.Context, ln *net.UnixListener, mem *os.File, log *slog.Logger, opts Options) error {
+	defer mem.Close()
 	if opts.AcceptTimeout > 0 {
 		ln.SetDeadline(time.Now().Add(opts.AcceptTimeout))
 	}
@@ -75,7 +76,7 @@ func Serve(ctx context.Context, ln *net.UnixListener, memPath string, log *slog.
 	defer uffd.Close()
 	peer := peerPID(conn)
 
-	h, err := newHandler(uffd, memPath, mappings, log)
+	h, err := newHandler(uffd, mem, mappings, log)
 	if err != nil {
 		killPeer(peer, log)
 		return err
@@ -191,12 +192,7 @@ type handler struct {
 	removed []uffdioRange
 }
 
-func newHandler(uffd *os.File, memPath string, mappings []Mapping, log *slog.Logger) (*handler, error) {
-	f, err := os.Open(memPath)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
+func newHandler(uffd *os.File, f *os.File, mappings []Mapping, log *slog.Logger) (*handler, error) {
 	fi, err := f.Stat()
 	if err != nil {
 		return nil, err
@@ -211,7 +207,7 @@ func newHandler(uffd *os.File, memPath string, mappings []Mapping, log *slog.Log
 	}
 	mem, err := syscall.Mmap(int(f.Fd()), 0, int(size), syscall.PROT_READ, syscall.MAP_PRIVATE)
 	if err != nil {
-		return nil, fmt.Errorf("mmap %s: %w", memPath, err)
+		return nil, fmt.Errorf("mmap %s: %w", f.Name(), err)
 	}
 	rc, err := uffd.SyscallConn()
 	if err != nil {

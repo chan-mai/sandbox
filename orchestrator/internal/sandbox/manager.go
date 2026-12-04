@@ -36,7 +36,9 @@ const (
 	StateRunning State = "running"
 	StatePaused  State = "paused"
 	StateStopped State = "stopped"
-	StateUnknown State = "unknown"
+	// メモリ状態を保存して停止
+	StateHibernated State = "hibernated"
+	StateUnknown    State = "unknown"
 )
 
 const (
@@ -50,6 +52,7 @@ const (
 	uffdLog        = "uffd.log"
 	vmStateFile    = "vmstate"
 	memoryFile     = "memory"
+	hibernateDir   = "hibernate"
 	apiWaitTimeout = 10 * time.Second
 	stopTimeout    = 5 * time.Second
 )
@@ -69,6 +72,8 @@ type VMStatus struct {
 	State    State  `json:"state"`
 	VsockUDS string `json:"vsock_uds"`
 	Ready    *bool  `json:"ready,omitempty"`
+	// アイドル判定の条件に最後に該当した時刻
+	LastActiveAt *time.Time `json:"last_active_at,omitempty"`
 }
 
 type Snapshot struct {
@@ -83,11 +88,21 @@ type vmEntry struct {
 	dir string
 }
 
+func (e *vmEntry) hibernatePath() string { return filepath.Join(e.dir, hibernateDir) }
+
+// rename完了後のみvmstate存在
+func (e *vmEntry) hibernated() bool {
+	_, err := os.Stat(filepath.Join(e.hibernatePath(), vmStateFile))
+	return err == nil
+}
+
 type Options struct {
 	// 新規VMのmachine-config.huge_pages, 空はimage.jsonの値
 	HugePages string
 	// 新規VMをベーススナップショットから復帰
 	Base bool
+	// 0で自動休止無効
+	IdleHibernate time.Duration
 }
 
 type Manager struct {
@@ -107,6 +122,9 @@ type Manager struct {
 	baseMu       sync.Mutex
 	base         string
 	baseBuilding bool
+
+	actMu    sync.Mutex
+	activity map[string]*activity
 }
 
 // ゲストのvsockポート
@@ -149,6 +167,7 @@ func NewManager(img *Image, root string, log *slog.Logger, opts Options) (*Manag
 		vms:      map[string]*vmEntry{},
 		hugeUsed: map[string]int{},
 		snaps:    map[string]*Snapshot{},
+		activity: map[string]*activity{},
 	}
 	for _, d := range []string{m.vmsDir(), m.snapsDir()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -170,6 +189,9 @@ func NewManager(img *Image, root string, log *slog.Logger, opts Options) (*Manag
 		return nil, err
 	}
 	m.ensureBase()
+	if opts.IdleHibernate > 0 {
+		go m.idleLoop()
+	}
 	return m, nil
 }
 
@@ -193,9 +215,14 @@ func (m *Manager) load() error {
 		}
 		e := &vmEntry{vm: vm, dir: dir}
 		m.vms[vm.ID] = e
+		os.RemoveAll(e.hibernatePath() + ".tmp")
 		if processAlive(vm.PID, dir) {
 			if err := m.reserveHugePages(e, false); err != nil {
 				m.log.Warn("read hugepage usage", "vm", vm.ID, "err", err)
+			}
+			// 復帰後, 休止イメージ削除前の終了時
+			if err := os.RemoveAll(e.hibernatePath()); err != nil {
+				return err
 			}
 		}
 	}
@@ -318,33 +345,10 @@ func (m *Manager) restoreFrom(ctx context.Context, sdir, snapID string) (VMStatu
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if err := m.reserveHugePages(e, true); err != nil {
+		if err := m.resumeFrom(ctx, e, sdir); err != nil {
 			return err
 		}
-		if err := m.setupNetwork(e); err != nil {
-			return err
-		}
-		handler, err := m.startUffdHandler(e, filepath.Join(sdir, memoryFile))
-		if err != nil {
-			return err
-		}
-		if err := m.launch(ctx, e, false); err != nil {
-			handler.Kill()
-			return err
-		}
-		// ドライブ, vsockは相対パス, 上書き不要
-		err = m.client(e).LoadSnapshot(ctx, firecracker.SnapshotLoadParams{
-			SnapshotPath: filepath.Join(sdir, vmStateFile),
-			MemBackend: firecracker.MemoryBackend{
-				BackendType: "Uffd",
-				BackendPath: filepath.Join(e.dir, uffdSocket),
-			},
-			ResumeVM: true,
-		})
-		if err != nil {
-			handler.Kill()
-		}
-		return err
+		return m.client(e).Resume(ctx)
 	}()
 	if err != nil {
 		m.discard(e)
@@ -353,6 +357,38 @@ func (m *Manager) restoreFrom(ctx context.Context, sdir, snapID string) (VMStatu
 	m.syncGuestClock(ctx, e)
 	m.log.Info("vm restored", "id", e.vm.ID, "from", sdir, "elapsed", time.Since(start))
 	return m.status(ctx, e, false), nil
+}
+
+// 呼び出し側でe.mu取得済み, 一時停止状態で復帰
+func (m *Manager) resumeFrom(ctx context.Context, e *vmEntry, sdir string) error {
+	if err := m.reserveHugePages(e, true); err != nil {
+		return err
+	}
+	if err := m.setupNetwork(e); err != nil {
+		m.releaseHugePages(e.vm.ID)
+		return err
+	}
+	handler, err := m.startUffdHandler(e, filepath.Join(sdir, memoryFile))
+	if err != nil {
+		m.releaseHugePages(e.vm.ID)
+		return err
+	}
+	err = m.launch(ctx, e, false)
+	if err == nil {
+		// ドライブ, vsockは相対パス, 上書き不要
+		err = m.client(e).LoadSnapshot(ctx, firecracker.SnapshotLoadParams{
+			SnapshotPath: filepath.Join(sdir, vmStateFile),
+			MemBackend: firecracker.MemoryBackend{
+				BackendType: "Uffd",
+				BackendPath: filepath.Join(e.dir, uffdSocket),
+			},
+		})
+	}
+	if err != nil {
+		handler.Kill()
+		m.kill(e)
+	}
+	return err
 }
 
 func (m *Manager) newVMDir(snapID string, baseBuilder bool) (*vmEntry, error) {
@@ -387,6 +423,9 @@ func (m *Manager) discard(e *vmEntry) {
 	m.mu.Lock()
 	delete(m.vms, e.vm.ID)
 	m.mu.Unlock()
+	m.actMu.Lock()
+	delete(m.activity, e.vm.ID)
+	m.actMu.Unlock()
 }
 
 func (m *Manager) client(e *vmEntry) *firecracker.Client {
@@ -410,16 +449,22 @@ func (m *Manager) startUffdHandler(e *vmEntry, memPath string) (*os.Process, err
 		return nil, err
 	}
 	defer lf.Close()
+	// パス削除後の参照用
+	mem, err := os.Open(memPath)
+	if err != nil {
+		return nil, err
+	}
+	defer mem.Close()
 	logf, err := os.OpenFile(filepath.Join(e.dir, uffdLog), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
 	}
 	defer logf.Close()
-	cmd := exec.Command(m.exe, UffdHandlerCommand, "-mem", memPath)
+	cmd := exec.Command(m.exe, UffdHandlerCommand)
 	cmd.Dir = e.dir
 	cmd.Stdout = logf
 	cmd.Stderr = logf
-	cmd.ExtraFiles = []*os.File{lf}
+	cmd.ExtraFiles = []*os.File{lf, mem}
 	// orchestrator終了後のページフォルト処理継続
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -507,6 +552,7 @@ func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error
 	if err := writeJSON(filepath.Join(e.dir, vmFile), e.vm); err != nil {
 		return err
 	}
+	m.touch(e.vm.ID)
 
 	wctx, cancel := context.WithTimeout(ctx, apiWaitTimeout)
 	defer cancel()
@@ -547,6 +593,9 @@ func (m *Manager) kill(e *vmEntry) {
 
 func (m *Manager) state(ctx context.Context, e *vmEntry) State {
 	if !processAlive(e.vm.PID, e.dir) {
+		if e.hibernated() {
+			return StateHibernated
+		}
 		return StateStopped
 	}
 	info, err := m.client(e).Info(ctx)
@@ -565,9 +614,10 @@ func (m *Manager) state(ctx context.Context, e *vmEntry) State {
 
 func (m *Manager) status(ctx context.Context, e *vmEntry, probe bool) VMStatus {
 	st := VMStatus{
-		VM:       e.vm,
-		State:    m.state(ctx, e),
-		VsockUDS: filepath.Join(e.dir, vsockSocket),
+		VM:           e.vm,
+		State:        m.state(ctx, e),
+		VsockUDS:     filepath.Join(e.dir, vsockSocket),
+		LastActiveAt: m.lastActive(e.vm.ID),
 	}
 	if probe {
 		ready := false
@@ -610,14 +660,33 @@ func (m *Manager) List(ctx context.Context) []VMStatus {
 	return out
 }
 
-// 中継用, 稼働中VMのみ
-func (m *Manager) VsockUDS(ctx context.Context, id string) (string, error) {
+// Gateway中継用, 休止, 停止中VMは起動完了まで待機
+func (m *Manager) EnsureRunning(ctx context.Context, id string) (string, error) {
 	st, err := m.Get(ctx, id, false)
 	if err != nil {
 		return "", err
 	}
-	if st.State != StateRunning {
+	timeout := wakeTimeout
+	switch st.State {
+	case StateRunning:
+		return st.VsockUDS, nil
+	case StateHibernated:
+	case StateStopped:
+		timeout = bootTimeout
+	default:
 		return "", fmt.Errorf("vm %s is %s: %w", id, st.State, ErrConflict)
+	}
+	// 要求元切断時の起動処理中断防止
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+	// 同時要求で起動済みの場合ErrConflict
+	if _, err := m.Start(sctx, id); err != nil && !errors.Is(err, ErrConflict) {
+		return "", err
+	}
+	wctx, wcancel := context.WithTimeout(ctx, timeout)
+	defer wcancel()
+	if _, err := m.WaitReady(wctx, id); err != nil {
+		return "", err
 	}
 	return st.VsockUDS, nil
 }
@@ -643,7 +712,7 @@ func (m *Manager) WaitReady(ctx context.Context, id string) (VMStatus, error) {
 	}
 }
 
-// 停止中VMはディスク内容からコールドブート
+// 休止中VMは休止イメージから復帰, 停止中VMはディスク内容からコールドブート
 func (m *Manager) Start(ctx context.Context, id string) (VMStatus, error) {
 	e, err := m.entry(id)
 	if err != nil {
@@ -653,6 +722,12 @@ func (m *Manager) Start(ctx context.Context, id string) (VMStatus, error) {
 	defer e.mu.Unlock()
 	if processAlive(e.vm.PID, e.dir) {
 		return VMStatus{}, fmt.Errorf("vm %s is already running: %w", id, ErrConflict)
+	}
+	if e.hibernated() {
+		if err := m.wake(ctx, e); err != nil {
+			return VMStatus{}, err
+		}
+		return m.status(ctx, e, false), nil
 	}
 	if err := m.reserveHugePages(e, true); err != nil {
 		return VMStatus{}, err
@@ -679,6 +754,9 @@ func (m *Manager) Stop(ctx context.Context, id string) (VMStatus, error) {
 	if err := writeJSON(filepath.Join(e.dir, vmFile), e.vm); err != nil {
 		return VMStatus{}, err
 	}
+	if err := os.RemoveAll(e.hibernatePath()); err != nil {
+		return VMStatus{}, err
+	}
 	return m.status(ctx, e, false), nil
 }
 
@@ -698,11 +776,12 @@ func (m *Manager) setRunState(ctx context.Context, id string, fn func(*firecrack
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !processAlive(e.vm.PID, e.dir) {
-		return VMStatus{}, fmt.Errorf("vm %s is stopped: %w", id, ErrConflict)
+		return VMStatus{}, fmt.Errorf("vm %s is %s: %w", id, m.state(ctx, e), ErrConflict)
 	}
 	if err := fn(m.client(e)); err != nil {
 		return VMStatus{}, err
 	}
+	m.touch(id)
 	return m.status(ctx, e, false), nil
 }
 
@@ -742,7 +821,7 @@ func (m *Manager) CreateSnapshot(ctx context.Context, id string) (Snapshot, erro
 // 呼び出し側でe.mu取得済み
 func (m *Manager) snapshotTo(ctx context.Context, e *vmEntry, sdir string) error {
 	if !processAlive(e.vm.PID, e.dir) {
-		return fmt.Errorf("vm %s is stopped: %w", e.vm.ID, ErrConflict)
+		return fmt.Errorf("vm %s is %s: %w", e.vm.ID, m.state(ctx, e), ErrConflict)
 	}
 	c := m.client(e)
 	info, err := c.Info(ctx)

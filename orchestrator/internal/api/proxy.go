@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -84,7 +85,18 @@ func (s *Server) proxyVM(name string, port uint32) http.HandlerFunc {
 			writeJSON(w, http.StatusUnauthorized, errorBody("missing or invalid access token"))
 			return
 		}
-		uds, err := s.m.VsockUDS(r.Context(), id)
+		release, err := s.m.TrackConnection(id)
+		if err != nil {
+			s.writeError(w, err)
+			return
+		}
+		defer release()
+		uds, err := s.m.EnsureRunning(r.Context(), id)
+		if errors.Is(err, context.DeadlineExceeded) && r.Context().Err() == nil {
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, http.StatusServiceUnavailable, errorBody("vm is starting, retry later"))
+			return
+		}
 		if err != nil {
 			s.writeError(w, err)
 			return

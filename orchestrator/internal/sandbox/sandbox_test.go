@@ -254,3 +254,29 @@ func TestBaseKeyChangesWithImageAndHugePages(t *testing.T) {
 		t.Error("key ignores image")
 	}
 }
+
+func TestCompareSamples(t *testing.T) {
+	now := time.Now()
+	prev := &activitySample{pid: 10, at: now, cpuBusy: 100, cpuTotal: 1000, netBytes: 5000}
+	s := func(pid int, busy, total, net uint64) *activitySample {
+		return &activitySample{pid: pid, at: now.Add(30 * time.Second), cpuBusy: busy, cpuTotal: total, netBytes: net}
+	}
+	cases := []struct {
+		name string
+		prev *activitySample
+		cur  *activitySample
+		idle bool
+	}{
+		{"idle", prev, s(10, 150, 2000, 5000+30*1024), true},
+		{"no previous", nil, s(10, 150, 2000, 5000), false},
+		{"restarted", prev, s(11, 150, 2000, 5000), false},
+		{"counter reset", prev, s(10, 50, 500, 5000), false},
+		{"cpu busy", prev, s(10, 400, 2000, 5000), false},
+		{"network busy", prev, s(10, 150, 2000, 5000+30*20*1024), false},
+	}
+	for _, c := range cases {
+		if got := compareSamples(c.prev, c.cur); (got == "") != c.idle {
+			t.Errorf("%s: reason %q", c.name, got)
+		}
+	}
+}
