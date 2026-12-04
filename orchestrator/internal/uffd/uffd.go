@@ -29,6 +29,7 @@ const (
 const (
 	prefetchChunkSize = 8 << 20
 	hugePageSize      = 2 << 20
+	madvPopulateRead  = 22
 )
 
 // Firecrackerのhandshake形式
@@ -233,7 +234,7 @@ func (m Mapping) validate(fileSize uint64) error {
 	if ps != uint64(os.Getpagesize()) && ps != hugePageSize {
 		return fmt.Errorf("unsupported page size %d", ps)
 	}
-	if m.Size == 0 || m.BaseHostVirtAddr%ps != 0 || m.Size%ps != 0 {
+	if m.Size == 0 || m.BaseHostVirtAddr%ps != 0 || m.Size%ps != 0 || m.Offset%uint64(os.Getpagesize()) != 0 {
 		return fmt.Errorf("misaligned region %#x+%#x for page size %d", m.BaseHostVirtAddr, m.Size, ps)
 	}
 	if m.Offset > fileSize || m.Size > fileSize-m.Offset {
@@ -266,8 +267,10 @@ func (h *handler) mapping(addr uint64) (Mapping, bool) {
 	return Mapping{}, false
 }
 
-func (h *handler) src(m Mapping, dst uint64) uint64 {
+// 転送元PTE未確立時のカーネル一時hugepage確保回避
+func (h *handler) src(m Mapping, dst, length uint64) uint64 {
 	off := m.Offset + dst - m.BaseHostVirtAddr
+	syscall.Madvise(h.mem[off:off+length], madvPopulateRead)
 	return uint64(uintptr(unsafe.Pointer(&h.mem[off])))
 }
 
@@ -279,7 +282,7 @@ func (h *handler) fill(m Mapping, dst, length uint64, zero bool) error {
 			c.Src = uint64(uintptr(unsafe.Pointer(&h.zero[0])))
 			c.Len = m.PageSize
 		} else {
-			c.Src = h.src(m, dst)
+			c.Src = h.src(m, dst, length)
 		}
 		errno := h.ioctl(ioctlCopy, unsafe.Pointer(&c))
 		var step uint64
@@ -381,7 +384,7 @@ func (h *handler) handle(msg []byte) error {
 		if removed {
 			c.Src = uint64(uintptr(unsafe.Pointer(&h.zero[0])))
 		} else {
-			c.Src = h.src(m, page)
+			c.Src = h.src(m, page, m.PageSize)
 		}
 		switch errno := h.ioctl(ioctlCopy, unsafe.Pointer(&c)); errno {
 		case 0:

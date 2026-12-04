@@ -153,6 +153,7 @@ func TestMappingValidate(t *testing.T) {
 		{"misaligned base", Mapping{BaseHostVirtAddr: page / 2, Size: page, PageSize: page}, 4 * page, false},
 		{"empty", Mapping{PageSize: page}, 4 * page, false},
 		{"beyond file", Mapping{Size: page, Offset: 4 * page, PageSize: page}, 4 * page, false},
+		{"misaligned offset", Mapping{Size: page, Offset: 1, PageSize: page}, 4 * page, false},
 	}
 	for _, c := range cases {
 		if err := c.m.validate(c.fileSize); (err == nil) != c.ok {
