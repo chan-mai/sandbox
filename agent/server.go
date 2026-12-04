@@ -20,12 +20,17 @@ type config struct {
 	Home       string
 	Display    string
 	JobsCgroup string
-	Inhibitors func(context.Context) ([]inhibitor, error)
+	Xdotool    string
+	FFmpeg     string
+	// 空でHOME配下
+	RecordingsDir string
+	Inhibitors    func(context.Context) ([]inhibitor, error)
 }
 
 type server struct {
-	cfg config
-	log *slog.Logger
+	cfg  config
+	log  *slog.Logger
+	desk desktop
 }
 
 func (s *server) handler() http.Handler {
@@ -38,6 +43,18 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /stat", s.stat)
 	mux.HandleFunc("GET /activity", s.activity)
 	mux.HandleFunc("GET /forward", s.forward)
+	mux.HandleFunc("GET /desktop/screenshot", s.screenshot)
+	mux.HandleFunc("GET /desktop/screen", s.screen)
+	mux.HandleFunc("POST /desktop/move", s.pointer(pointerRequest.moveArgs))
+	mux.HandleFunc("POST /desktop/click", s.pointer(clickArgs))
+	mux.HandleFunc("POST /desktop/scroll", s.pointer(scrollArgs))
+	mux.HandleFunc("POST /desktop/type", s.typeText)
+	mux.HandleFunc("POST /desktop/press", s.pressKey)
+	mux.HandleFunc("POST /desktop/recordings", s.startRecording)
+	mux.HandleFunc("GET /desktop/recordings", s.listRecordings)
+	mux.HandleFunc("GET /desktop/recordings/{id}", s.getRecording)
+	mux.HandleFunc("POST /desktop/recordings/{id}/stop", s.stopRecording)
+	mux.HandleFunc("DELETE /desktop/recordings/{id}", s.deleteRecording)
 	return s.logRequests(mux)
 }
 

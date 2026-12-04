@@ -85,3 +85,40 @@ export type PortPreview = {
 	token: string;
 	expiresAt: Date;
 };
+
+export type MouseButton = 'left' | 'middle' | 'right';
+
+// 座標省略時は現在のポインタ位置
+export type ClickOptions = {
+	x?: number;
+	y?: number;
+	button?: MouseButton;
+	double?: boolean;
+};
+
+// 正の値で下, 右方向, 単位はホイールの1ステップ
+export type ScrollOptions = {
+	x?: number;
+	y?: number;
+	dx?: number;
+	dy?: number;
+};
+
+export type ScreenSize = {
+	width: number;
+	height: number;
+};
+
+export type RecordingOptions = {
+	// 1から60, 省略時15
+	framerate?: number;
+};
+
+export type RecordingInfo = {
+	id: string;
+	// VM内のMP4ファイル
+	path: string;
+	state: 'recording' | 'stopped';
+	size: number;
+	started_at?: string;
+};

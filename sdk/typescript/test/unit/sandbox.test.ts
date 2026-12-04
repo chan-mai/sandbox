@@ -61,6 +61,29 @@ beforeEach(async () => {
 			res.writeHead(204).end();
 			return;
 		}
+		const rec = { id: 'rec-00000000000000aa', path: '/root/rec.mp4', state: 'recording', size: 0 };
+		if (path === '/vms/vm-0123abcd/agent/desktop/screenshot') {
+			res.writeHead(200, { 'content-type': 'image/png' }).end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+			return;
+		}
+		if (path === '/vms/vm-0123abcd/agent/desktop/screen') return json(200, { width: 1920, height: 1080 });
+		if (/^\/vms\/vm-0123abcd\/agent\/desktop\/(move|click|scroll|type|press)$/.test(path)) {
+			res.writeHead(204).end();
+			return;
+		}
+		if (path === '/vms/vm-0123abcd/agent/desktop/recordings' && req.method === 'POST') return json(201, rec);
+		if (path === '/vms/vm-0123abcd/agent/desktop/recordings') return json(200, [rec]);
+		if (path === '/vms/vm-0123abcd/agent/desktop/recordings/rec-00000000000000aa/stop') {
+			return json(200, { ...rec, state: 'stopped', size: 3 });
+		}
+		if (path === '/vms/vm-0123abcd/agent/files' && req.method === 'GET') {
+			res.writeHead(200).end('mp4');
+			return;
+		}
+		if (path === '/vms/vm-0123abcd/agent/desktop/recordings/rec-00000000000000aa' && req.method === 'DELETE') {
+			res.writeHead(204).end();
+			return;
+		}
 		if (path === '/v1/vms/vm-0123abcd/ports/3000/access') {
 			return json(201, { url: 'http://p3000-vm-0123abcd.localhost/?access_token=t', token: 't', expires_at: '2026-12-05T01:00:00Z' });
 		}
@@ -130,6 +153,44 @@ describe('Sandbox', () => {
 		await expect(sb.snapshot()).rejects.toMatchObject({ status: 400, message: 'shape 8x4096 is not allowed' });
 		await expect(sb.snapshot()).rejects.toBeInstanceOf(SandboxError);
 		await sb.delete();
+		expect(requests.at(-1)!.method).toBe('DELETE');
+	});
+
+	it('デスクトップの画面取得, ポインタ操作, キー入力の要求と応答の変換', async () => {
+		const sb = await Sandbox.create({ client: client() });
+		expect(Array.from(await sb.desktop.screenshot())).toEqual([0x89, 0x50, 0x4e, 0x47]);
+		expect(await sb.desktop.screenSize()).toEqual({ width: 1920, height: 1080 });
+		await sb.desktop.click({ x: 400, y: 200 });
+		await sb.desktop.click({ button: 'right', double: true });
+		await sb.desktop.move({ x: 1, y: 2 });
+		await sb.desktop.scroll({ dy: 3 });
+		await sb.desktop.type('Hello');
+		await sb.desktop.press('Ctrl+L');
+		const calls = requests.filter(r => r.url.includes('/agent/desktop/'));
+		expect(calls.map(r => `${r.method} ${r.url.replace('/vms/vm-0123abcd/agent', '')} ${r.body}`)).toEqual([
+			'GET /desktop/screenshot ',
+			'GET /desktop/screen ',
+			'POST /desktop/click {"x":400,"y":200}',
+			'POST /desktop/click {"button":"right","double":true}',
+			'POST /desktop/move {"x":1,"y":2}',
+			'POST /desktop/scroll {"dy":3}',
+			'POST /desktop/type {"text":"Hello"}',
+			'POST /desktop/press {"key":"Ctrl+L"}',
+		]);
+		expect(calls.every(r => r.authorization === 'Bearer access-1')).toBe(true);
+	});
+
+	it('録画の開始, 停止, ダウンロード, 削除', async () => {
+		const sb = await Sandbox.create({ client: client() });
+		const recording = await sb.desktop.startRecording({ framerate: 10 });
+		expect(recording.id).toBe('rec-00000000000000aa');
+		expect(JSON.parse(requests.at(-1)!.body)).toEqual({ framerate: 10 });
+		expect((await sb.desktop.listRecordings()).map(r => r.info.state)).toEqual(['recording']);
+		expect(await recording.stop()).toMatchObject({ state: 'stopped', size: 3 });
+		expect(new TextDecoder().decode(await recording.download())).toBe('mp4');
+		expect(requests.at(-1)!.url).toBe('/vms/vm-0123abcd/agent/files?path=%2Froot%2Frec.mp4');
+		expect(await new Response(await recording.stream()).text()).toBe('mp4');
+		await recording.delete();
 		expect(requests.at(-1)!.method).toBe('DELETE');
 	});
 

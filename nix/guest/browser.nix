@@ -29,6 +29,9 @@ let
         PATH=/run/current-system/sw/bin \
         LANG="''${LANG:-C.UTF-8}" \
         DISPLAY="''${DISPLAY:-:0}" \
+        GTK_IM_MODULE=fcitx \
+        GTK_IM_MODULE_FILE=/run/current-system/sw/etc/gtk-3.0/immodules.cache \
+        XMODIFIERS=@im=fcitx \
         XDG_RUNTIME_DIR=${runtimeDir} \
         DBUS_SESSION_BUS_ADDRESS=unix:path=${runtimeDir}/bus \
         PULSE_SERVER=unix:${pulseSocket} \
@@ -63,9 +66,16 @@ in
   systemd.user.services.chromium = {
     description = "Chromium with CDP";
     wantedBy = [ "default.target" ];
+    # CDP応答時点でIME利用可, 起動完了判定と一致
+    wants = [ "fcitx5.service" ];
+    after = [ "fcitx5.service" ];
     unitConfig.ConditionUser = user.name;
     environment = {
       DISPLAY = ":0";
+      GTK_IM_MODULE = "fcitx";
+      # GTK既定はgtk自身のストアパス内のみ参照
+      GTK_IM_MODULE_FILE = "/run/current-system/sw/etc/gtk-3.0/immodules.cache";
+      XMODIFIERS = "@im=fcitx";
       PULSE_SERVER = "unix:${pulseSocket}";
     };
     serviceConfig = {

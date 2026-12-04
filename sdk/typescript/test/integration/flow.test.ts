@@ -68,6 +68,70 @@ describe('サンドボックスの一連の操作', { timeout: 180_000 }, () => 
 		}
 	});
 
+	it('デスクトップの画面取得, ポインタ移動, ブラウザへのキー入力', async () => {
+		const png = await sandbox.desktop.screenshot();
+		expect(Array.from(png.subarray(1, 4))).toEqual([0x50, 0x4e, 0x47]);
+		const size = await sandbox.desktop.screenSize();
+		expect(size.width).toBeGreaterThan(0);
+
+		await sandbox.desktop.move({ x: 123, y: 45 });
+		expect((await sandbox.exec('xdotool getmouselocation')).stdout).toContain('x:123 y:45');
+
+		const browser = await sandbox.browser.connect();
+		try {
+			const context = browser.contexts()[0] ?? (await browser.newContext());
+			const page = await context.newPage();
+			await page.setContent('<input id=q autofocus>');
+			await page.bringToFront();
+			await page.focus('#q');
+			await sandbox.desktop.type('Hello');
+			await sandbox.desktop.press('Ctrl+A');
+			await sandbox.desktop.type('-x');
+			await sandbox.desktop.press('Enter');
+			// IMEモジュール経由のキー処理は非同期
+			await expect.poll(() => page.inputValue('#q')).toBe('-x');
+			await page.close();
+		} finally {
+			await browser.close();
+		}
+	});
+
+	it('IMEのローマ字入力で日本語を入力, ASCII以外のtypeは拒否', async () => {
+		await expect(sandbox.desktop.type('日本語')).rejects.toMatchObject({ status: 400 });
+		const browser = await sandbox.browser.connect();
+		try {
+			const context = browser.contexts()[0] ?? (await browser.newContext());
+			const page = await context.newPage();
+			await page.setContent('<input id=q>');
+			await page.bringToFront();
+			await page.focus('#q');
+			await sandbox.desktop.press('Ctrl+Space');
+			await sandbox.desktop.type('nihongo');
+			await sandbox.desktop.press('Enter');
+			await sandbox.desktop.press('Ctrl+Space');
+			await sandbox.desktop.type('abc');
+			await expect.poll(() => page.inputValue('#q')).toBe('にほんごabc');
+			await page.close();
+		} finally {
+			await browser.close();
+		}
+	});
+
+	it('デスクトップを録画, VM内のMP4をダウンロード', async () => {
+		const recording = await sandbox.desktop.startRecording({ framerate: 10 });
+		expect(recording.info.state).toBe('recording');
+		await new Promise(r => setTimeout(r, 2000));
+		const info = await recording.stop();
+		expect(info.state).toBe('stopped');
+		const mp4 = await recording.download();
+		expect(mp4.byteLength).toBe(info.size);
+		expect(new TextDecoder().decode(mp4.subarray(4, 8))).toBe('ftyp');
+		const probe = await sandbox.exec(`ffprobe -v error -show_entries format=duration -of csv=p=0 ${recording.path}`);
+		expect(Number(probe.stdout)).toBeGreaterThan(1);
+		await recording.delete();
+		expect((await sandbox.desktop.listRecordings()).map(r => r.id)).not.toContain(recording.id);
+	});
+
 	it('デスクトップのURLでHTMLを取得', async () => {
 		const url = await sandbox.desktop.getURL();
 		const res = await fetch(url);

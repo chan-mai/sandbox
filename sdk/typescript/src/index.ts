@@ -1,4 +1,13 @@
 export { Client, SandboxError, type ClientOptions } from './client.js';
 export { Pty, type PtyOptions } from './pty.js';
-export { Sandbox, SandboxBrowser, SandboxDesktop, SandboxFiles, SandboxPty, type CDPEndpoint, type SandboxOptions } from './sandbox.js';
+export {
+	Recording,
+	Sandbox,
+	SandboxBrowser,
+	SandboxDesktop,
+	SandboxFiles,
+	SandboxPty,
+	type CDPEndpoint,
+	type SandboxOptions,
+} from './sandbox.js';
 export type * from './types.js';

@@ -18,6 +18,9 @@ func main() {
 	shell := flag.String("shell", "/bin/sh", "login shell used for exec and pty sessions")
 	home := flag.String("home", "/root", "HOME and default working directory of commands")
 	display := flag.String("display", ":0", "DISPLAY passed to commands")
+	xdotool := flag.String("xdotool", "xdotool", "xdotool binary for pointer and keyboard input")
+	ffmpeg := flag.String("ffmpeg", "ffmpeg", "ffmpeg binary with x11grab for screenshots and recordings")
+	recordingsDir := flag.String("recordings-dir", "", "directory for desktop recordings, defaults under -home")
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
@@ -41,12 +44,16 @@ func main() {
 		os.Exit(1)
 	}
 	s := &server{cfg: config{
-		Shell:      *shell,
-		Home:       *home,
-		Display:    *display,
-		JobsCgroup: cg,
-		Inhibitors: busctlInhibitors,
+		Shell:         *shell,
+		Home:          *home,
+		Display:       *display,
+		JobsCgroup:    cg,
+		Xdotool:       *xdotool,
+		FFmpeg:        *ffmpeg,
+		RecordingsDir: *recordingsDir,
+		Inhibitors:    busctlInhibitors,
 	}, log: log}
+	s.adoptRecordings()
 	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

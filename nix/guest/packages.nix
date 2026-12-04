@@ -59,7 +59,9 @@
     rustc
     cargo
 
-    ffmpeg
+    # x11grab対応, 画面録画用
+    ffmpeg-full
     imagemagick
+    xdotool
   ];
 }

@@ -27,11 +27,16 @@ in
     description = "Selkies remote desktop streaming";
     wantedBy = [ "default.target" ];
     requires = [ "xvfb.service" ];
+    # デスクトップ応答時点でIME利用可, 起動完了判定と一致
     after = [
       "xvfb.service"
       "pulseaudio.service"
+      "fcitx5.service"
     ];
-    wants = [ "pulseaudio.service" ];
+    wants = [
+      "pulseaudio.service"
+      "fcitx5.service"
+    ];
     unitConfig.ConditionUser = config.sandbox.desktopUser;
     environment.DISPLAY = ":0";
     serviceConfig = {

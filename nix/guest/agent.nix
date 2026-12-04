@@ -11,7 +11,7 @@ in
     description = "Sandbox guest agent";
     wantedBy = [ "multi-user.target" ];
     serviceConfig = {
-      ExecStart = "${agent}/bin/sandbox-agent -listen ${socket} -shell ${pkgs.bashInteractive}/bin/bash";
+      ExecStart = "${agent}/bin/sandbox-agent -listen ${socket} -shell ${pkgs.bashInteractive}/bin/bash -xdotool ${pkgs.xdotool}/bin/xdotool -ffmpeg ${pkgs.ffmpeg-full}/bin/ffmpeg";
       RuntimeDirectory = "sandbox-agent";
       RuntimeDirectoryMode = "0700";
       Restart = "always";

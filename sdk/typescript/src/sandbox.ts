@@ -1,7 +1,21 @@
 import { Client, type ClientOptions } from './client.js';
 import { Pty, type PtyOptions } from './pty.js';
 
-import type { CreateOptions, ExecOptions, ExecResult, FileEntry, PortPreview, RestoreOptions, SandboxInfo, SnapshotInfo } from './types.js';
+import type {
+	ClickOptions,
+	CreateOptions,
+	ExecOptions,
+	ExecResult,
+	FileEntry,
+	PortPreview,
+	RecordingInfo,
+	RecordingOptions,
+	RestoreOptions,
+	SandboxInfo,
+	ScreenSize,
+	ScrollOptions,
+	SnapshotInfo,
+} from './types.js';
 
 const accessTTLSeconds = 3600;
 // 期限切れ直前の要求失敗回避
@@ -322,5 +336,100 @@ export class SandboxDesktop {
 	// URLにアクセストークン含む, ブラウザでそのまま表示可
 	async getURL(): Promise<string> {
 		return (await this.#sb.access()).desktopURL;
+	}
+
+	// PNG
+	async screenshot(): Promise<Uint8Array> {
+		const res = await this.#sb.agentRaw('GET', '/desktop/screenshot');
+		return new Uint8Array(await res.arrayBuffer());
+	}
+
+	async screenSize(): Promise<ScreenSize> {
+		return this.#sb.agent<ScreenSize>('GET', '/desktop/screen');
+	}
+
+	async move(pos: { x: number; y: number }): Promise<void> {
+		await this.#sb.agent<void>('POST', '/desktop/move', pos);
+	}
+
+	async click(opts: ClickOptions = {}): Promise<void> {
+		await this.#sb.agent<void>('POST', '/desktop/click', opts);
+	}
+
+	async scroll(opts: ScrollOptions): Promise<void> {
+		await this.#sb.agent<void>('POST', '/desktop/scroll', opts);
+	}
+
+	// ASCII文字, 改行, タブのみ, 日本語はIMEで入力
+	async type(text: string): Promise<void> {
+		await this.#sb.agent<void>('POST', '/desktop/type', { text });
+	}
+
+	// 例: Enter, Ctrl+L, Ctrl+Shift+Tab
+	async press(key: string): Promise<void> {
+		await this.#sb.agent<void>('POST', '/desktop/press', { key });
+	}
+
+	async startRecording(opts: RecordingOptions = {}): Promise<Recording> {
+		return new Recording(this.#sb, await this.#sb.agent<RecordingInfo>('POST', '/desktop/recordings', opts));
+	}
+
+	async listRecordings(): Promise<Recording[]> {
+		const infos = await this.#sb.agent<RecordingInfo[]>('GET', '/desktop/recordings');
+		return infos.map(info => new Recording(this.#sb, info));
+	}
+
+	async getRecording(id: string): Promise<Recording> {
+		return new Recording(this.#sb, await this.#sb.agent<RecordingInfo>('GET', recordingPath(id)));
+	}
+}
+
+function recordingPath(id: string, suffix = ''): string {
+	return `/desktop/recordings/${encodeURIComponent(id)}${suffix}`;
+}
+
+// 録画ファイルはVM内に保存, 取得はエージェント経由
+export class Recording {
+	readonly #sb: Sandbox;
+	info: RecordingInfo;
+
+	constructor(sb: Sandbox, info: RecordingInfo) {
+		this.#sb = sb;
+		this.info = info;
+	}
+
+	get id(): string {
+		return this.info.id;
+	}
+
+	get path(): string {
+		return this.info.path;
+	}
+
+	async refresh(): Promise<RecordingInfo> {
+		this.info = await this.#sb.agent<RecordingInfo>('GET', recordingPath(this.id));
+		return this.info;
+	}
+
+	async stop(): Promise<RecordingInfo> {
+		this.info = await this.#sb.agent<RecordingInfo>('POST', recordingPath(this.id, '/stop'));
+		return this.info;
+	}
+
+	async download(): Promise<Uint8Array> {
+		return this.#sb.files.read(this.path);
+	}
+
+	// 大きな録画をメモリへ載せず保存する用途
+	async stream(): Promise<ReadableStream<Uint8Array>> {
+		const res = await this.#sb.agentRaw('GET', '/files' + filesQuery(this.path));
+		if (res.body === null) {
+			throw new Error('recording response has no body');
+		}
+		return res.body;
+	}
+
+	async delete(): Promise<void> {
+		await this.#sb.agent<void>('DELETE', recordingPath(this.id));
 	}
 }

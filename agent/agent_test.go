@@ -26,6 +26,17 @@ import (
 
 func newTestServer(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
+	return newTestServerWith(t, func(*config) {})
+}
+
+func newTestServerWith(t *testing.T, configure func(*config)) (*httptest.Server, string) {
+	t.Helper()
+	ts, home, _ := newTestServerFull(t, configure)
+	return ts, home
+}
+
+func newTestServerFull(t *testing.T, configure func(*config)) (*httptest.Server, string, *server) {
+	t.Helper()
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash not found")
@@ -43,9 +54,10 @@ func newTestServer(t *testing.T) (*httptest.Server, string) {
 		},
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	configure(&s.cfg)
 	ts := httptest.NewServer(s.handler())
 	t.Cleanup(ts.Close)
-	return ts, home
+	return ts, home, s
 }
 
 func do(t *testing.T, method, u string, body io.Reader) (int, []byte, http.Header) {
