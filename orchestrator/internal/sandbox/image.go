@@ -9,11 +9,12 @@ import (
 )
 
 type Image struct {
-	Firecracker string          `json:"firecracker"`
-	Args        []string        `json:"args"`
-	Config      json.RawMessage `json:"config"`
-	Volumes     []Volume        `json:"volumes"`
-	Network     *ImageNetwork   `json:"network"`
+	Firecracker   string          `json:"firecracker"`
+	Args          []string        `json:"args"`
+	KernelVersion string          `json:"kernelVersion"`
+	Config        json.RawMessage `json:"config"`
+	Volumes       []Volume        `json:"volumes"`
+	Network       *ImageNetwork   `json:"network"`
 }
 
 type Volume struct {

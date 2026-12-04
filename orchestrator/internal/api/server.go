@@ -37,6 +37,9 @@ func New(m *sandbox.Manager, auth *Auth, log *slog.Logger) http.Handler {
 	mux.HandleFunc("DELETE /v1/snapshots/{id}", s.deleteSnapshot)
 	mux.HandleFunc("POST /v1/snapshots/{id}/restore", s.restoreSnapshot)
 	mux.HandleFunc("POST /v1/vms/{id}/access", s.createAccess)
+	mux.HandleFunc("GET /v1/images", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, m.ListImages())
+	})
 
 	root := http.NewServeMux()
 	root.Handle("/v1/", auth.requireAPI(mux))

@@ -103,7 +103,11 @@ func (m *Manager) allocNetIndex(e *vmEntry) error {
 
 // 呼び出し側でe.mu取得済み, ホスト再起動後の再作成含む
 func (m *Manager) setupNetwork(e *vmEntry) error {
-	nw := m.img.Network
+	gen, err := m.genOf(e.vm.Image)
+	if err != nil {
+		return err
+	}
+	nw := gen.img.Network
 	if nw == nil {
 		return nil
 	}
@@ -131,7 +135,7 @@ func (m *Manager) setupNetwork(e *vmEntry) error {
 		{"ip", "-n", ns, "route", "add", "default", "via", host.String()},
 		{"ip", "netns", "exec", ns, "sysctl", "-qw", "net.ipv4.ip_forward=1"},
 	}
-	err := func() error {
+	err = func() error {
 		for _, s := range steps {
 			if err := run(s[0], s[1:]...); err != nil {
 				return err
@@ -158,11 +162,8 @@ func (m *Manager) setupNetwork(e *vmEntry) error {
 	return nil
 }
 
-// 名前空間削除でTAP, veth両端を同時削除
+// 名前空間削除でTAP, veth両端を同時削除, 世代不明のVMを含む
 func (m *Manager) teardownNetwork(e *vmEntry) {
-	if m.img.Network == nil {
-		return
-	}
 	ns := netnsName(e.vm.ID)
 	if _, err := os.Stat("/run/netns/" + ns); errors.Is(err, os.ErrNotExist) {
 		return

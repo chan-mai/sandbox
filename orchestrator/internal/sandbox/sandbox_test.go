@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -277,6 +279,104 @@ func TestCompareSamples(t *testing.T) {
 	for _, c := range cases {
 		if got := compareSamples(c.prev, c.cur); (got == "") != c.idle {
 			t.Errorf("%s: reason %q", c.name, got)
+		}
+	}
+}
+
+func fakeImage(t *testing.T, dir, version string) string {
+	t.Helper()
+	fc := filepath.Join(dir, "firecracker-"+version)
+	script := "#!/bin/sh\ncase \"$1\" in\n--version) printf 'Firecracker " + version + "\\n\\nexiting\\n' ;;\n--snapshot-version) echo v12.0.0 ;;\nesac\n"
+	if err := os.WriteFile(fc, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "image-"+version+".json")
+	img := `{"firecracker": "` + fc + `", "kernelVersion": "6.18.66", "config": {"machine-config": {"cpu_template": "V1N1"}}, "volumes": []}`
+	if err := os.WriteFile(p, []byte(img), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func newGenManager(t *testing.T) *Manager {
+	t.Helper()
+	return &Manager{
+		root:     t.TempDir(),
+		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		opts:     Options{GCRootDir: filepath.Join(t.TempDir(), "gcroots")},
+		vms:      map[string]*vmEntry{},
+		snaps:    map[string]*Snapshot{},
+		gens:     map[string]*generation{},
+		activity: map[string]*activity{},
+	}
+}
+
+func TestImageGenerationsRegisterAndPrune(t *testing.T) {
+	src := t.TempDir()
+	m := newGenManager(t)
+	if err := m.loadGenerations(fakeImage(t, src, "v1.0.0")); err != nil {
+		t.Fatal(err)
+	}
+	old := m.current.info
+	if old.FirecrackerVersion != "v1.0.0" || old.SnapshotFormat != "v12.0.0" || old.KernelVersion != "6.18.66" ||
+		old.Arch != hostArch() || old.CPUTemplate != "V1N1" || old.StorePath != "" || len(old.ID) != 16 {
+		t.Errorf("info = %+v", old)
+	}
+
+	// storeパス相当のGC root
+	old.StorePath = "/nix/store/aaaa-sandbox-image"
+	m.gens[old.ID].info = old
+	if err := m.ensureGCRoot(old); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := os.Readlink(m.gcRootPath(old.ID)); err != nil || target != old.StorePath {
+		t.Errorf("gc root = %q, %v", target, err)
+	}
+
+	m.snaps["snap-00000001"] = &Snapshot{ID: "snap-00000001", Image: old}
+	m2 := newGenManager(t)
+	m2.root, m2.opts = m.root, m.opts
+	m2.snaps = m.snaps
+	if err := m2.loadGenerations(fakeImage(t, src, "v2.0.0")); err != nil {
+		t.Fatal(err)
+	}
+	if len(m2.gens) != 2 || m2.current.info.ID == old.ID {
+		t.Fatalf("gens = %v", m2.gens)
+	}
+	m2.pruneImages()
+	if len(m2.ListImages()) != 2 {
+		t.Error("referenced generation pruned")
+	}
+	st := m2.ListImages()
+	if st[0].ID != old.ID || st[0].Current || st[0].Snapshots != 1 || !st[1].Current {
+		t.Errorf("list = %+v", st)
+	}
+
+	delete(m2.snaps, "snap-00000001")
+	m2.pruneImages()
+	if _, err := os.Stat(filepath.Join(m2.imagesDir(), old.ID)); !os.IsNotExist(err) {
+		t.Error("unreferenced generation kept")
+	}
+	if _, err := os.Lstat(m2.gcRootPath(old.ID)); !os.IsNotExist(err) {
+		t.Error("gc root of unreferenced generation kept")
+	}
+	if _, err := m2.genOf(old); err == nil {
+		t.Error("pruned generation still usable")
+	}
+	if _, err := m2.genOf(m2.current.info); err != nil {
+		t.Errorf("current generation: %v", err)
+	}
+}
+
+func TestCPUTemplate(t *testing.T) {
+	cases := map[string]string{
+		`{"machine-config": {}}`:                         "None",
+		`{"machine-config": {"cpu_template": "T2S"}}`:    "T2S",
+		`{"machine-config": {}, "cpu-config": {"x": 1}}`: "Custom",
+	}
+	for cfg, want := range cases {
+		if got := cpuTemplate(json.RawMessage(cfg)); got != want {
+			t.Errorf("%s: %q, want %q", cfg, got, want)
 		}
 	}
 }

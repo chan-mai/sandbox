@@ -155,7 +155,7 @@ func (m *Manager) busyReason(ctx context.Context, e *vmEntry, pid int) string {
 		return "guest agent unavailable: " + err.Error()
 	}
 	cur := &activitySample{pid: pid, at: time.Now(), cpuBusy: ga.CPU.Busy, cpuTotal: ga.CPU.Total}
-	if m.img.Network != nil {
+	if gen, err := m.genOf(e.vm.Image); err == nil && gen.img.Network != nil {
 		n, err := vethBytes(hostVethName(e.vm.ID))
 		if err != nil {
 			return "read network counters: " + err.Error()

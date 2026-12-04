@@ -66,6 +66,7 @@ type VM struct {
 	SnapshotID string    `json:"snapshot_id,omitempty"`
 	PID        int       `json:"pid,omitempty"`
 	NetIndex   int       `json:"net_index,omitempty"`
+	Image      ImageInfo `json:"image"`
 	// ベーススナップショット作成用, API非公開
 	BaseBuilder bool `json:"base_builder,omitempty"`
 }
@@ -83,6 +84,7 @@ type Snapshot struct {
 	ID        string    `json:"id"`
 	VMID      string    `json:"vm_id"`
 	CreatedAt time.Time `json:"created_at"`
+	Image     ImageInfo `json:"image"`
 }
 
 type vmEntry struct {
@@ -106,14 +108,18 @@ type Options struct {
 	Base bool
 	// 0で自動休止無効
 	IdleHibernate time.Duration
+	// 空でGC root設定無効
+	GCRootDir string
 }
 
 type Manager struct {
-	img  *Image
-	root string
-	log  *slog.Logger
-	opts Options
-	exe  string
+	// 新規VM用の現行世代
+	img     *Image
+	current *generation
+	root    string
+	log     *slog.Logger
+	opts    Options
+	exe     string
 
 	mu       sync.Mutex
 	vms      map[string]*vmEntry
@@ -128,6 +134,9 @@ type Manager struct {
 
 	actMu    sync.Mutex
 	activity map[string]*activity
+
+	genMu sync.Mutex
+	gens  map[string]*generation
 }
 
 // ゲストのvsockポート
@@ -151,7 +160,7 @@ func newID(prefix string) string {
 	return prefix + "-" + hex.EncodeToString(b)
 }
 
-func NewManager(img *Image, root string, log *slog.Logger, opts Options) (*Manager, error) {
+func NewManager(imagePath string, root string, log *slog.Logger, opts Options) (*Manager, error) {
 	switch opts.HugePages {
 	case "", "None", "Transparent", "2M":
 	default:
@@ -162,7 +171,6 @@ func NewManager(img *Image, root string, log *slog.Logger, opts Options) (*Manag
 		return nil, err
 	}
 	m := &Manager{
-		img:      img,
 		root:     root,
 		log:      log,
 		opts:     opts,
@@ -171,6 +179,7 @@ func NewManager(img *Image, root string, log *slog.Logger, opts Options) (*Manag
 		hugeUsed: map[string]int{},
 		snaps:    map[string]*Snapshot{},
 		activity: map[string]*activity{},
+		gens:     map[string]*generation{},
 	}
 	for _, d := range []string{m.vmsDir(), m.snapsDir()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -180,7 +189,10 @@ func NewManager(img *Image, root string, log *slog.Logger, opts Options) (*Manag
 	if err := setNoCOW(m.snapsDir()); err != nil {
 		return nil, err
 	}
-	if img.Network != nil {
+	if err := m.loadGenerations(imagePath); err != nil {
+		return nil, err
+	}
+	if m.img.Network != nil {
 		if err := setupHostNetwork(); err != nil {
 			return nil, fmt.Errorf("setup host network: %w", err)
 		}
@@ -188,6 +200,7 @@ func NewManager(img *Image, root string, log *slog.Logger, opts Options) (*Manag
 	if err := m.load(); err != nil {
 		return nil, err
 	}
+	m.pruneImages()
 	if err := m.initBase(); err != nil {
 		return nil, err
 	}
@@ -216,6 +229,13 @@ func (m *Manager) load() error {
 			m.log.Warn("skip vm directory", "dir", dir, "err", err)
 			continue
 		}
+		if vm.Image.ID == "" {
+			m.log.Warn("vm has no image generation, assigning current", "vm", vm.ID)
+			vm.Image = m.current.info
+			if err := writeJSON(filepath.Join(dir, vmFile), vm); err != nil {
+				return err
+			}
+		}
 		e := &vmEntry{vm: vm, dir: dir}
 		m.vms[vm.ID] = e
 		os.RemoveAll(e.hibernatePath() + ".tmp")
@@ -238,9 +258,17 @@ func (m *Manager) load() error {
 			continue
 		}
 		var s Snapshot
-		if err := readJSON(filepath.Join(m.snapsDir(), ent.Name(), snapshotFile), &s); err != nil {
+		p := filepath.Join(m.snapsDir(), ent.Name(), snapshotFile)
+		if err := readJSON(p, &s); err != nil {
 			m.log.Warn("skip snapshot directory", "name", ent.Name(), "err", err)
 			continue
+		}
+		if s.Image.ID == "" {
+			m.log.Warn("snapshot has no image generation, assigning current", "snapshot", s.ID)
+			s.Image = m.current.info
+			if err := writeJSON(p, s); err != nil {
+				return err
+			}
 		}
 		m.snaps[s.ID] = &s
 	}
@@ -272,7 +300,7 @@ func (m *Manager) Create(ctx context.Context) (VMStatus, error) {
 	base := m.base
 	m.baseMu.Unlock()
 	if base != "" {
-		return m.restoreFrom(ctx, base, "")
+		return m.restoreFrom(ctx, base, "", m.current)
 	}
 	m.ensureBase()
 	e, err := m.coldCreate(ctx, false)
@@ -284,7 +312,7 @@ func (m *Manager) Create(ctx context.Context) (VMStatus, error) {
 }
 
 func (m *Manager) coldCreate(ctx context.Context, baseBuilder bool) (*vmEntry, error) {
-	e, err := m.newVMDir("", baseBuilder)
+	e, err := m.newVMDir("", baseBuilder, m.current.info)
 	if err != nil {
 		return nil, err
 	}
@@ -324,21 +352,26 @@ func (m *Manager) Restore(ctx context.Context, snapID string) (VMStatus, error) 
 	}
 	m.snapMu.RLock()
 	defer m.snapMu.RUnlock()
-	if _, ok := m.snaps[snapID]; !ok {
+	snap, ok := m.snaps[snapID]
+	if !ok {
 		return VMStatus{}, ErrNotFound
 	}
-	return m.restoreFrom(ctx, filepath.Join(m.snapsDir(), snapID), snapID)
+	gen, err := m.genOf(snap.Image)
+	if err != nil {
+		return VMStatus{}, err
+	}
+	return m.restoreFrom(ctx, filepath.Join(m.snapsDir(), snapID), snapID, gen)
 }
 
-func (m *Manager) restoreFrom(ctx context.Context, sdir, snapID string) (VMStatus, error) {
+func (m *Manager) restoreFrom(ctx context.Context, sdir, snapID string, gen *generation) (VMStatus, error) {
 	start := time.Now()
-	e, err := m.newVMDir(snapID, false)
+	e, err := m.newVMDir(snapID, false, gen.info)
 	if err != nil {
 		return VMStatus{}, err
 	}
 	err = func() error {
 		// メモリ状態とディスク内容の一致維持
-		for _, v := range m.img.Volumes {
+		for _, v := range gen.img.Volumes {
 			if err := reflink(filepath.Join(sdir, v.Image), filepath.Join(e.dir, v.Image)); err != nil {
 				return err
 			}
@@ -394,13 +427,13 @@ func (m *Manager) resumeFrom(ctx context.Context, e *vmEntry, sdir string) error
 	return err
 }
 
-func (m *Manager) newVMDir(snapID string, baseBuilder bool) (*vmEntry, error) {
+func (m *Manager) newVMDir(snapID string, baseBuilder bool, image ImageInfo) (*vmEntry, error) {
 	id := newID("vm")
 	dir := filepath.Join(m.vmsDir(), id)
 	if err := createSubvolume(dir); err != nil {
 		return nil, err
 	}
-	e := &vmEntry{vm: VM{ID: id, CreatedAt: time.Now().UTC(), SnapshotID: snapID, BaseBuilder: baseBuilder}, dir: dir}
+	e := &vmEntry{vm: VM{ID: id, CreatedAt: time.Now().UTC(), SnapshotID: snapID, BaseBuilder: baseBuilder, Image: image}, dir: dir}
 	if err := setNoCOW(dir); err != nil {
 		deleteSubvolume(dir)
 		return nil, err
@@ -510,8 +543,12 @@ func (m *Manager) releaseHugePages(id string) {
 	m.mu.Unlock()
 }
 
-// 呼び出し側でe.mu取得済み
+// 呼び出し側でe.mu取得済み, VMの世代のFirecrackerで起動
 func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error {
+	gen, err := m.genOf(e.vm.Image)
+	if err != nil {
+		return err
+	}
 	stale, _ := filepath.Glob(filepath.Join(e.dir, vsockSocket+"_*"))
 	for _, p := range append(stale, filepath.Join(e.dir, apiSocket), filepath.Join(e.dir, vsockSocket)) {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -522,17 +559,17 @@ func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error
 	if withConfig {
 		args = append(args, "--config-file", configFile)
 	}
-	args = append(args, m.img.Args...)
+	args = append(args, gen.img.Args...)
 
 	logf, err := os.OpenFile(filepath.Join(e.dir, consoleLog), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}
 	var cmd *exec.Cmd
-	if m.img.Network != nil {
-		cmd = exec.Command("ip", append([]string{"netns", "exec", netnsName(e.vm.ID), m.img.Firecracker}, args...)...)
+	if gen.img.Network != nil {
+		cmd = exec.Command("ip", append([]string{"netns", "exec", netnsName(e.vm.ID), gen.img.Firecracker}, args...)...)
 	} else {
-		cmd = exec.Command(m.img.Firecracker, args...)
+		cmd = exec.Command(gen.img.Firecracker, args...)
 	}
 	cmd.Dir = e.dir
 	cmd.Stdout = logf
@@ -836,6 +873,7 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	}
 	m.discard(e)
 	m.log.Info("vm deleted", "id", id)
+	m.pruneImages()
 	return nil
 }
 
@@ -846,7 +884,7 @@ func (m *Manager) CreateSnapshot(ctx context.Context, id string) (Snapshot, erro
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	snap := Snapshot{ID: newID("snap"), VMID: id, CreatedAt: time.Now().UTC()}
+	snap := Snapshot{ID: newID("snap"), VMID: id, CreatedAt: time.Now().UTC(), Image: e.vm.Image}
 	sdir := filepath.Join(m.snapsDir(), snap.ID)
 	m.snapMu.Lock()
 	defer m.snapMu.Unlock()
@@ -897,7 +935,11 @@ func (m *Manager) snapshotTo(ctx context.Context, e *vmEntry, sdir string) error
 	}); err != nil {
 		return err
 	}
-	for _, v := range m.img.Volumes {
+	gen, err := m.genOf(e.vm.Image)
+	if err != nil {
+		return err
+	}
+	for _, v := range gen.img.Volumes {
 		if err := reflink(filepath.Join(e.dir, v.Image), filepath.Join(sdir, v.Image)); err != nil {
 			return err
 		}
@@ -932,15 +974,18 @@ func (m *Manager) DeleteSnapshot(id string) error {
 		return ErrNotFound
 	}
 	m.snapMu.Lock()
-	defer m.snapMu.Unlock()
 	if _, ok := m.snaps[id]; !ok {
+		m.snapMu.Unlock()
 		return ErrNotFound
 	}
 	if err := os.RemoveAll(filepath.Join(m.snapsDir(), id)); err != nil {
+		m.snapMu.Unlock()
 		return err
 	}
 	delete(m.snaps, id)
+	m.snapMu.Unlock()
 	m.log.Info("snapshot deleted", "id", id)
+	m.pruneImages()
 	return nil
 }
 

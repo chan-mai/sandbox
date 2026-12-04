@@ -35,13 +35,14 @@ func main() {
 	tokenFile := flag.String("token-file", "", "file holding the API bearer token, generated if missing (default: <state-dir>/api-token)")
 	hugePages := flag.String("huge-pages", "2M", "machine-config huge_pages for new VMs: None, Transparent, 2M or empty for the value in image.json")
 	base := flag.Bool("base", true, "create new VMs by restoring a base snapshot built in the background at startup")
+	gcRootDir := flag.String("gc-root-dir", "/nix/var/nix/gcroots/sandbox", "directory for nix gc roots of image generations in use, empty disables")
 	idleHibernate := flag.Duration("idle-hibernate", 30*time.Minute, "hibernate running VMs that show no guest activity for this long, 0 disables")
 	flag.Parse()
 
 	if *tokenFile == "" {
 		*tokenFile = filepath.Join(*stateDir, "api-token")
 	}
-	if err := run(log, *imagePath, *stateDir, *listen, *tokenFile, sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate}); err != nil {
+	if err := run(log, *imagePath, *stateDir, *listen, *tokenFile, sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate, GCRootDir: *gcRootDir}); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
@@ -70,11 +71,7 @@ func run(log *slog.Logger, imagePath, stateDir, listen, tokenFile string, opts s
 	if imagePath == "" {
 		return errors.New("-image is required")
 	}
-	img, err := sandbox.LoadImage(imagePath)
-	if err != nil {
-		return err
-	}
-	m, err := sandbox.NewManager(img, stateDir, log, opts)
+	m, err := sandbox.NewManager(imagePath, stateDir, log, opts)
 	if err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@
   runner,
   volumes,
   network,
+  kernelVersion,
 }:
 # orchestrator用イメージ定義
 runCommand "sandbox-image"
@@ -41,10 +42,11 @@ runCommand "sandbox-image"
     mkdir -p $out
     jq -n \
       --arg firecracker "$firecracker" \
+      --arg kernelVersion ${kernelVersion} \
       --argjson args "$args" \
       --slurpfile config "$config" \
       --slurpfile volumes "$volumesPath" \
       --slurpfile network "$networkPath" \
-      '{firecracker: $firecracker, args: $args, config: $config[0], volumes: $volumes[0], network: $network[0]}' \
+      '{firecracker: $firecracker, args: $args, kernelVersion: $kernelVersion, config: $config[0], volumes: $volumes[0], network: $network[0]}' \
       > $out/image.json
   ''
