@@ -1,0 +1,644 @@
+package sandbox
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/chan-mai/sandbox-image/orchestrator/internal/firecracker"
+)
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrConflict = errors.New("conflict")
+)
+
+type State string
+
+const (
+	StateRunning State = "running"
+	StatePaused  State = "paused"
+	StateStopped State = "stopped"
+	StateUnknown State = "unknown"
+)
+
+const (
+	cdpPort        = 9222
+	apiSocket      = "api.sock"
+	vsockSocket    = "notify.vsock"
+	configFile     = "config.json"
+	vmFile         = "vm.json"
+	snapshotFile   = "snapshot.json"
+	consoleLog     = "console.log"
+	vmStateFile    = "vmstate"
+	memoryFile     = "memory"
+	apiWaitTimeout = 10 * time.Second
+	stopTimeout    = 5 * time.Second
+)
+
+type VM struct {
+	ID         string    `json:"id"`
+	CreatedAt  time.Time `json:"created_at"`
+	SnapshotID string    `json:"snapshot_id,omitempty"`
+	PID        int       `json:"pid,omitempty"`
+}
+
+type VMStatus struct {
+	VM
+	State    State  `json:"state"`
+	VsockUDS string `json:"vsock_uds"`
+	Ready    *bool  `json:"ready,omitempty"`
+}
+
+type Snapshot struct {
+	ID        string    `json:"id"`
+	VMID      string    `json:"vm_id"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type vmEntry struct {
+	mu  sync.Mutex
+	vm  VM
+	dir string
+}
+
+type Manager struct {
+	img  *Image
+	root string
+	log  *slog.Logger
+
+	mu  sync.Mutex
+	vms map[string]*vmEntry
+
+	snapMu sync.RWMutex
+	snaps  map[string]*Snapshot
+}
+
+var idPattern = regexp.MustCompile(`^(vm|snap)-[0-9a-f]{8}$`)
+
+func validID(prefix, id string) bool {
+	m := idPattern.FindStringSubmatch(id)
+	return m != nil && m[1] == prefix
+}
+
+func newID(prefix string) string {
+	b := make([]byte, 4)
+	rand.Read(b)
+	return prefix + "-" + hex.EncodeToString(b)
+}
+
+func NewManager(img *Image, root string, log *slog.Logger) (*Manager, error) {
+	m := &Manager{
+		img:   img,
+		root:  root,
+		log:   log,
+		vms:   map[string]*vmEntry{},
+		snaps: map[string]*Snapshot{},
+	}
+	for _, d := range []string{m.vmsDir(), m.snapsDir()} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	if err := setNoCOW(m.snapsDir()); err != nil {
+		return nil, err
+	}
+	if err := m.load(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func (m *Manager) vmsDir() string   { return filepath.Join(m.root, "vms") }
+func (m *Manager) snapsDir() string { return filepath.Join(m.root, "snapshots") }
+
+func (m *Manager) load() error {
+	entries, err := os.ReadDir(m.vmsDir())
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		if !validID("vm", ent.Name()) {
+			continue
+		}
+		dir := filepath.Join(m.vmsDir(), ent.Name())
+		var vm VM
+		if err := readJSON(filepath.Join(dir, vmFile), &vm); err != nil {
+			m.log.Warn("skip vm directory", "dir", dir, "err", err)
+			continue
+		}
+		m.vms[vm.ID] = &vmEntry{vm: vm, dir: dir}
+	}
+	entries, err = os.ReadDir(m.snapsDir())
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		if !validID("snap", ent.Name()) {
+			continue
+		}
+		var s Snapshot
+		if err := readJSON(filepath.Join(m.snapsDir(), ent.Name(), snapshotFile), &s); err != nil {
+			m.log.Warn("skip snapshot directory", "name", ent.Name(), "err", err)
+			continue
+		}
+		m.snaps[s.ID] = &s
+	}
+	m.log.Info("state loaded", "vms", len(m.vms), "snapshots", len(m.snaps))
+	return nil
+}
+
+func (m *Manager) entry(id string) (*vmEntry, error) {
+	if !validID("vm", id) {
+		return nil, ErrNotFound
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.vms[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return e, nil
+}
+
+func (m *Manager) Create(ctx context.Context) (VMStatus, error) {
+	e, err := m.newVMDir("")
+	if err != nil {
+		return VMStatus{}, err
+	}
+	err = func() error {
+		for _, v := range m.img.Volumes {
+			if err := createVolume(filepath.Join(e.dir, v.Image), v); err != nil {
+				return err
+			}
+		}
+		cfg, err := m.img.vmConfig()
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(e.dir, configFile), cfg, 0o644)
+	}()
+	if err == nil {
+		e.mu.Lock()
+		err = m.launch(ctx, e, true)
+		e.mu.Unlock()
+	}
+	if err != nil {
+		m.discard(e)
+		return VMStatus{}, err
+	}
+	m.log.Info("vm created", "id", e.vm.ID, "pid", e.vm.PID)
+	return m.status(ctx, e, false), nil
+}
+
+func (m *Manager) Restore(ctx context.Context, snapID string) (VMStatus, error) {
+	if !validID("snap", snapID) {
+		return VMStatus{}, ErrNotFound
+	}
+	m.snapMu.RLock()
+	defer m.snapMu.RUnlock()
+	if _, ok := m.snaps[snapID]; !ok {
+		return VMStatus{}, ErrNotFound
+	}
+	sdir := filepath.Join(m.snapsDir(), snapID)
+	start := time.Now()
+
+	e, err := m.newVMDir(snapID)
+	if err != nil {
+		return VMStatus{}, err
+	}
+	err = func() error {
+		// メモリ状態とディスク内容の一致維持
+		for _, v := range m.img.Volumes {
+			if err := reflink(filepath.Join(sdir, v.Image), filepath.Join(e.dir, v.Image)); err != nil {
+				return err
+			}
+		}
+		if err := copyFile(filepath.Join(sdir, configFile), filepath.Join(e.dir, configFile)); err != nil {
+			return err
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if err := m.launch(ctx, e, false); err != nil {
+			return err
+		}
+		// ドライブ, vsockは相対パス, 上書き不要
+		return m.client(e).LoadSnapshot(ctx, firecracker.SnapshotLoadParams{
+			SnapshotPath: filepath.Join(sdir, vmStateFile),
+			MemBackend: firecracker.MemoryBackend{
+				BackendType: "File",
+				BackendPath: filepath.Join(sdir, memoryFile),
+			},
+			ResumeVM: true,
+		})
+	}()
+	if err != nil {
+		m.discard(e)
+		return VMStatus{}, err
+	}
+	m.log.Info("vm restored", "id", e.vm.ID, "snapshot", snapID, "elapsed", time.Since(start))
+	return m.status(ctx, e, false), nil
+}
+
+func (m *Manager) newVMDir(snapID string) (*vmEntry, error) {
+	id := newID("vm")
+	dir := filepath.Join(m.vmsDir(), id)
+	if err := createSubvolume(dir); err != nil {
+		return nil, err
+	}
+	e := &vmEntry{vm: VM{ID: id, CreatedAt: time.Now().UTC(), SnapshotID: snapID}, dir: dir}
+	if err := setNoCOW(dir); err != nil {
+		deleteSubvolume(dir)
+		return nil, err
+	}
+	if err := writeJSON(filepath.Join(dir, vmFile), e.vm); err != nil {
+		deleteSubvolume(dir)
+		return nil, err
+	}
+	m.mu.Lock()
+	m.vms[id] = e
+	m.mu.Unlock()
+	return e, nil
+}
+
+func (m *Manager) discard(e *vmEntry) {
+	e.mu.Lock()
+	m.kill(e)
+	e.mu.Unlock()
+	if err := deleteSubvolume(e.dir); err != nil {
+		m.log.Error("delete vm directory", "dir", e.dir, "err", err)
+	}
+	m.mu.Lock()
+	delete(m.vms, e.vm.ID)
+	m.mu.Unlock()
+}
+
+func (m *Manager) client(e *vmEntry) *firecracker.Client {
+	return firecracker.New(filepath.Join(e.dir, apiSocket))
+}
+
+// 呼び出し側でe.mu取得済み
+func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error {
+	stale, _ := filepath.Glob(filepath.Join(e.dir, vsockSocket+"_*"))
+	for _, p := range append(stale, filepath.Join(e.dir, apiSocket), filepath.Join(e.dir, vsockSocket)) {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	args := []string{"--api-sock", apiSocket}
+	if withConfig {
+		args = append(args, "--config-file", configFile)
+	}
+	args = append(args, m.img.Args...)
+
+	logf, err := os.OpenFile(filepath.Join(e.dir, consoleLog), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(m.img.Firecracker, args...)
+	cmd.Dir = e.dir
+	cmd.Stdout = logf
+	cmd.Stderr = logf
+	// orchestrator再起動後もVM継続
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	err = cmd.Start()
+	logf.Close()
+	if err != nil {
+		return fmt.Errorf("start firecracker: %w", err)
+	}
+	go cmd.Wait()
+
+	e.vm.PID = cmd.Process.Pid
+	if err := writeJSON(filepath.Join(e.dir, vmFile), e.vm); err != nil {
+		return err
+	}
+
+	wctx, cancel := context.WithTimeout(ctx, apiWaitTimeout)
+	defer cancel()
+	c := m.client(e)
+	for {
+		if _, err := c.Info(wctx); err == nil {
+			return nil
+		}
+		if !processAlive(e.vm.PID, e.dir) {
+			return fmt.Errorf("firecracker exited during startup, see %s", filepath.Join(e.dir, consoleLog))
+		}
+		select {
+		case <-wctx.Done():
+			return fmt.Errorf("firecracker api not ready: %w", wctx.Err())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// 呼び出し側でe.mu取得済み
+func (m *Manager) kill(e *vmEntry) {
+	pid := e.vm.PID
+	if processAlive(pid, e.dir) {
+		syscall.Kill(pid, syscall.SIGTERM)
+		deadline := time.Now().Add(stopTimeout)
+		for processAlive(pid, e.dir) && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if processAlive(pid, e.dir) {
+			syscall.Kill(pid, syscall.SIGKILL)
+			for processAlive(pid, e.dir) {
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+	}
+	e.vm.PID = 0
+}
+
+func (m *Manager) state(ctx context.Context, e *vmEntry) State {
+	if !processAlive(e.vm.PID, e.dir) {
+		return StateStopped
+	}
+	info, err := m.client(e).Info(ctx)
+	if err != nil {
+		return StateUnknown
+	}
+	switch info.State {
+	case firecracker.StateRunning:
+		return StateRunning
+	case firecracker.StatePaused:
+		return StatePaused
+	default:
+		return StateUnknown
+	}
+}
+
+func (m *Manager) status(ctx context.Context, e *vmEntry, probe bool) VMStatus {
+	st := VMStatus{
+		VM:       e.vm,
+		State:    m.state(ctx, e),
+		VsockUDS: filepath.Join(e.dir, vsockSocket),
+	}
+	if probe {
+		ready := false
+		if st.State == StateRunning {
+			pctx, cancel := context.WithTimeout(ctx, time.Second)
+			ready = probeHTTP(pctx, st.VsockUDS, cdpPort, "/json/version")
+			cancel()
+		}
+		st.Ready = &ready
+	}
+	return st
+}
+
+func (m *Manager) Get(ctx context.Context, id string, probe bool) (VMStatus, error) {
+	e, err := m.entry(id)
+	if err != nil {
+		return VMStatus{}, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return m.status(ctx, e, probe), nil
+}
+
+func (m *Manager) List(ctx context.Context) []VMStatus {
+	m.mu.Lock()
+	entries := make([]*vmEntry, 0, len(m.vms))
+	for _, e := range m.vms {
+		entries = append(entries, e)
+	}
+	m.mu.Unlock()
+	out := make([]VMStatus, 0, len(entries))
+	for _, e := range entries {
+		e.mu.Lock()
+		out = append(out, m.status(ctx, e, false))
+		e.mu.Unlock()
+	}
+	slices.SortFunc(out, func(a, b VMStatus) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return out
+}
+
+// CDPの応答で起動完了を判定
+func (m *Manager) WaitReady(ctx context.Context, id string) (VMStatus, error) {
+	for {
+		st, err := m.Get(ctx, id, true)
+		if err != nil {
+			return st, err
+		}
+		if *st.Ready {
+			return st, nil
+		}
+		if st.State == StateStopped {
+			return st, fmt.Errorf("vm %s stopped before ready", id)
+		}
+		select {
+		case <-ctx.Done():
+			return st, fmt.Errorf("wait for vm %s: %w", id, ctx.Err())
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// 停止中VMはディスク内容からコールドブート
+func (m *Manager) Start(ctx context.Context, id string) (VMStatus, error) {
+	e, err := m.entry(id)
+	if err != nil {
+		return VMStatus{}, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if processAlive(e.vm.PID, e.dir) {
+		return VMStatus{}, fmt.Errorf("vm %s is already running: %w", id, ErrConflict)
+	}
+	if err := m.launch(ctx, e, true); err != nil {
+		m.kill(e)
+		return VMStatus{}, err
+	}
+	return m.status(ctx, e, false), nil
+}
+
+func (m *Manager) Stop(ctx context.Context, id string) (VMStatus, error) {
+	e, err := m.entry(id)
+	if err != nil {
+		return VMStatus{}, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m.kill(e)
+	if err := writeJSON(filepath.Join(e.dir, vmFile), e.vm); err != nil {
+		return VMStatus{}, err
+	}
+	return m.status(ctx, e, false), nil
+}
+
+func (m *Manager) Pause(ctx context.Context, id string) (VMStatus, error) {
+	return m.setRunState(ctx, id, func(c *firecracker.Client) error { return c.Pause(ctx) })
+}
+
+func (m *Manager) Resume(ctx context.Context, id string) (VMStatus, error) {
+	return m.setRunState(ctx, id, func(c *firecracker.Client) error { return c.Resume(ctx) })
+}
+
+func (m *Manager) setRunState(ctx context.Context, id string, fn func(*firecracker.Client) error) (VMStatus, error) {
+	e, err := m.entry(id)
+	if err != nil {
+		return VMStatus{}, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !processAlive(e.vm.PID, e.dir) {
+		return VMStatus{}, fmt.Errorf("vm %s is stopped: %w", id, ErrConflict)
+	}
+	if err := fn(m.client(e)); err != nil {
+		return VMStatus{}, err
+	}
+	return m.status(ctx, e, false), nil
+}
+
+func (m *Manager) Delete(ctx context.Context, id string) error {
+	e, err := m.entry(id)
+	if err != nil {
+		return err
+	}
+	m.discard(e)
+	m.log.Info("vm deleted", "id", id)
+	return nil
+}
+
+func (m *Manager) CreateSnapshot(ctx context.Context, id string) (Snapshot, error) {
+	e, err := m.entry(id)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !processAlive(e.vm.PID, e.dir) {
+		return Snapshot{}, fmt.Errorf("vm %s is stopped: %w", id, ErrConflict)
+	}
+	c := m.client(e)
+	info, err := c.Info(ctx)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	start := time.Now()
+	if info.State == firecracker.StateRunning {
+		if err := c.Pause(ctx); err != nil {
+			return Snapshot{}, err
+		}
+		defer func() {
+			if err := c.Resume(context.WithoutCancel(ctx)); err != nil {
+				m.log.Error("resume after snapshot", "id", id, "err", err)
+			}
+		}()
+	}
+
+	snap := Snapshot{ID: newID("snap"), VMID: id, CreatedAt: time.Now().UTC()}
+	sdir := filepath.Join(m.snapsDir(), snap.ID)
+	m.snapMu.Lock()
+	defer m.snapMu.Unlock()
+	err = func() error {
+		if err := os.Mkdir(sdir, 0o755); err != nil {
+			return err
+		}
+		if err := setNoCOW(sdir); err != nil {
+			return err
+		}
+		if err := c.CreateSnapshot(ctx, firecracker.SnapshotCreateParams{
+			SnapshotType: "Full",
+			SnapshotPath: filepath.Join(sdir, vmStateFile),
+			MemFilePath:  filepath.Join(sdir, memoryFile),
+		}); err != nil {
+			return err
+		}
+		for _, v := range m.img.Volumes {
+			if err := reflink(filepath.Join(e.dir, v.Image), filepath.Join(sdir, v.Image)); err != nil {
+				return err
+			}
+		}
+		if err := copyFile(filepath.Join(e.dir, configFile), filepath.Join(sdir, configFile)); err != nil {
+			return err
+		}
+		return writeJSON(filepath.Join(sdir, snapshotFile), snap)
+	}()
+	if err != nil {
+		os.RemoveAll(sdir)
+		return Snapshot{}, err
+	}
+	m.snaps[snap.ID] = &snap
+	m.log.Info("snapshot created", "id", snap.ID, "vm", id, "paused", time.Since(start))
+	return snap, nil
+}
+
+func (m *Manager) GetSnapshot(id string) (Snapshot, error) {
+	m.snapMu.RLock()
+	defer m.snapMu.RUnlock()
+	s, ok := m.snaps[id]
+	if !ok || !validID("snap", id) {
+		return Snapshot{}, ErrNotFound
+	}
+	return *s, nil
+}
+
+func (m *Manager) ListSnapshots() []Snapshot {
+	m.snapMu.RLock()
+	defer m.snapMu.RUnlock()
+	out := make([]Snapshot, 0, len(m.snaps))
+	for _, s := range m.snaps {
+		out = append(out, *s)
+	}
+	slices.SortFunc(out, func(a, b Snapshot) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return out
+}
+
+// 復帰済みVMはメモリファイルをmmap済み, 削除後も動作継続
+func (m *Manager) DeleteSnapshot(id string) error {
+	if !validID("snap", id) {
+		return ErrNotFound
+	}
+	m.snapMu.Lock()
+	defer m.snapMu.Unlock()
+	if _, ok := m.snaps[id]; !ok {
+		return ErrNotFound
+	}
+	if err := os.RemoveAll(filepath.Join(m.snapsDir(), id)); err != nil {
+		return err
+	}
+	delete(m.snaps, id)
+	m.log.Info("snapshot deleted", "id", id)
+	return nil
+}
+
+func readJSON(path string, v any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, v)
+}
+
+func writeJSON(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func copyFile(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o644)
+}

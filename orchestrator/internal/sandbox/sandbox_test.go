@@ -1,0 +1,132 @@
+package sandbox
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func writeImage(t *testing.T, img string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "image.json")
+	if err := os.WriteFile(p, []byte(img), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoadImageAndVMConfigDropsNetwork(t *testing.T) {
+	p := writeImage(t, `{
+		"firecracker": "/nix/store/x/bin/firecracker",
+		"args": ["--enable-pci"],
+		"config": {"machine-config": {"vcpu_count": 2}, "network-interfaces": [{"iface_id": "eth0"}]},
+		"volumes": [{"image": "home.img", "size": 16, "fsType": "ext4", "label": null, "mkfsExtraArgs": []}]
+	}`)
+	img, err := LoadImage(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(img.Volumes) != 1 || img.Volumes[0].SizeMiB != 16 {
+		t.Fatalf("unexpected volumes: %+v", img.Volumes)
+	}
+	data, err := img.vmConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg["network-interfaces"]; ok {
+		t.Error("network-interfaces should be removed")
+	}
+	if _, ok := cfg["machine-config"]; !ok {
+		t.Error("machine-config should be kept")
+	}
+}
+
+func TestLoadImageRejectsVolumePathOutsideVMDir(t *testing.T) {
+	for _, name := range []string{"../x.img", "a/b.img", "..", ""} {
+		p := writeImage(t, fmt.Sprintf(`{"firecracker": "/fc", "config": {}, "volumes": [{"image": %q, "size": 1}]}`, name))
+		if _, err := LoadImage(p); err == nil {
+			t.Errorf("volume %q: expected error", name)
+		}
+	}
+}
+
+func TestValidID(t *testing.T) {
+	cases := []struct {
+		prefix, id string
+		want       bool
+	}{
+		{"vm", newID("vm"), true},
+		{"snap", newID("snap"), true},
+		{"vm", newID("snap"), false},
+		{"vm", "vm-0123456g", false},
+		{"vm", "vm-../../etc", false},
+		{"vm", "dev", false},
+	}
+	for _, c := range cases {
+		if got := validID(c.prefix, c.id); got != c.want {
+			t.Errorf("validID(%q, %q) = %v, want %v", c.prefix, c.id, got, c.want)
+		}
+	}
+}
+
+// Firecrackerのhybrid vsock UDSの応答を模倣
+func fakeVsock(t *testing.T, wantPort uint32, status string) string {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "v.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				br := bufio.NewReader(conn)
+				line, _ := br.ReadString('\n')
+				if strings.TrimSpace(line) != fmt.Sprintf("CONNECT %d", wantPort) {
+					return
+				}
+				fmt.Fprint(conn, "OK 1073741824\n")
+				req, _ := br.ReadString('\n')
+				if !strings.HasPrefix(req, "GET /json/version ") {
+					return
+				}
+				fmt.Fprintf(conn, "HTTP/1.1 %s\r\nContent-Length: 2\r\n\r\n{}", status)
+			}()
+		}
+	}()
+	return sock
+}
+
+func TestProbeHTTP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if !probeHTTP(ctx, fakeVsock(t, 9222, "200 OK"), 9222, "/json/version") {
+		t.Error("expected ready for 200")
+	}
+	if probeHTTP(ctx, fakeVsock(t, 9222, "503 Service Unavailable"), 9222, "/json/version") {
+		t.Error("expected not ready for 503")
+	}
+	if probeHTTP(ctx, fakeVsock(t, 8080, "200 OK"), 9222, "/json/version") {
+		t.Error("expected not ready when port is refused")
+	}
+	if probeHTTP(ctx, filepath.Join(t.TempDir(), "missing.sock"), 9222, "/json/version") {
+		t.Error("expected not ready for missing socket")
+	}
+}

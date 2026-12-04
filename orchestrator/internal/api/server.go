@@ -1,0 +1,188 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/chan-mai/sandbox-image/orchestrator/internal/sandbox"
+)
+
+const defaultReadyTimeout = 120 * time.Second
+
+type Server struct {
+	m   *sandbox.Manager
+	log *slog.Logger
+}
+
+func New(m *sandbox.Manager, log *slog.Logger) http.Handler {
+	s := &Server{m: m, log: log}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/vms", s.createVM)
+	mux.HandleFunc("GET /v1/vms", s.listVMs)
+	mux.HandleFunc("GET /v1/vms/{id}", s.getVM)
+	mux.HandleFunc("DELETE /v1/vms/{id}", s.deleteVM)
+	mux.HandleFunc("POST /v1/vms/{id}/start", s.vmAction(m.Start))
+	mux.HandleFunc("POST /v1/vms/{id}/stop", s.vmAction(m.Stop))
+	mux.HandleFunc("POST /v1/vms/{id}/pause", s.vmAction(m.Pause))
+	mux.HandleFunc("POST /v1/vms/{id}/resume", s.vmAction(m.Resume))
+	mux.HandleFunc("POST /v1/vms/{id}/snapshots", s.createSnapshot)
+	mux.HandleFunc("GET /v1/snapshots", s.listSnapshots)
+	mux.HandleFunc("GET /v1/snapshots/{id}", s.getSnapshot)
+	mux.HandleFunc("DELETE /v1/snapshots/{id}", s.deleteSnapshot)
+	mux.HandleFunc("POST /v1/snapshots/{id}/restore", s.restoreSnapshot)
+	return s.logRequests(mux)
+}
+
+func (s *Server) createVM(w http.ResponseWriter, r *http.Request) {
+	st, err := s.m.Create(r.Context())
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	s.respondVM(w, r, st, http.StatusCreated)
+}
+
+func (s *Server) restoreSnapshot(w http.ResponseWriter, r *http.Request) {
+	st, err := s.m.Restore(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	s.respondVM(w, r, st, http.StatusCreated)
+}
+
+func (s *Server) respondVM(w http.ResponseWriter, r *http.Request, st sandbox.VMStatus, code int) {
+	if r.URL.Query().Get("wait") == "ready" {
+		timeout := defaultReadyTimeout
+		if v := r.URL.Query().Get("timeout"); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, errorBody("invalid timeout: "+err.Error()))
+				return
+			}
+			timeout = d
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		ready, err := s.m.WaitReady(ctx, st.ID)
+		if err != nil {
+			s.writeError(w, err)
+			return
+		}
+		st = ready
+	}
+	writeJSON(w, code, st)
+}
+
+func (s *Server) listVMs(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.m.List(r.Context()))
+}
+
+func (s *Server) getVM(w http.ResponseWriter, r *http.Request) {
+	st, err := s.m.Get(r.Context(), r.PathValue("id"), true)
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) deleteVM(w http.ResponseWriter, r *http.Request) {
+	if err := s.m.Delete(r.Context(), r.PathValue("id")); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) vmAction(fn func(context.Context, string) (sandbox.VMStatus, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		st, err := fn(r.Context(), r.PathValue("id"))
+		if err != nil {
+			s.writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	}
+}
+
+func (s *Server) createSnapshot(w http.ResponseWriter, r *http.Request) {
+	snap, err := s.m.CreateSnapshot(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, snap)
+}
+
+func (s *Server) listSnapshots(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.m.ListSnapshots())
+}
+
+func (s *Server) getSnapshot(w http.ResponseWriter, r *http.Request) {
+	snap, err := s.m.GetSnapshot(r.PathValue("id"))
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) deleteSnapshot(w http.ResponseWriter, r *http.Request) {
+	if err := s.m.DeleteSnapshot(r.PathValue("id")); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) writeError(w http.ResponseWriter, err error) {
+	code := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, sandbox.ErrNotFound):
+		code = http.StatusNotFound
+	case errors.Is(err, sandbox.ErrConflict):
+		code = http.StatusConflict
+	case errors.Is(err, context.DeadlineExceeded):
+		code = http.StatusGatewayTimeout
+	}
+	if code == http.StatusInternalServerError {
+		s.log.Error("request failed", "err", err)
+	}
+	writeJSON(w, code, errorBody(err.Error()))
+}
+
+func errorBody(msg string) map[string]string {
+	return map[string]string{"error": msg}
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.Encode(v)
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	code int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.code = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		s.log.Info("http", "method", r.Method, "path", r.URL.Path, "status", rec.code, "elapsed", time.Since(start))
+	})
+}

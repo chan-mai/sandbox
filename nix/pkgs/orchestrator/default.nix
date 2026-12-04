@@ -1,0 +1,37 @@
+{
+  lib,
+  buildGoModule,
+  makeWrapper,
+  btrfs-progs,
+  e2fsprogs,
+  image ? null,
+}:
+buildGoModule {
+  pname = "sandbox-orchestrator";
+  version = "0.1.0";
+
+  src = lib.fileset.toSource {
+    root = ../../../orchestrator;
+    fileset = ../../../orchestrator;
+  };
+
+  vendorHash = null;
+
+  nativeBuildInputs = [ makeWrapper ];
+
+  postInstall = ''
+    wrapProgram $out/bin/orchestrator \
+      --prefix PATH : ${
+        lib.makeBinPath [
+          btrfs-progs
+          e2fsprogs
+        ]
+      } ${lib.optionalString (image != null) "--add-flags -image=${image}/image.json"}
+  '';
+
+  meta = {
+    description = "Firecracker sandbox VM orchestrator";
+    mainProgram = "orchestrator";
+    platforms = lib.platforms.linux;
+  };
+}

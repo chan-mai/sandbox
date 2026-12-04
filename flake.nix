@@ -37,12 +37,19 @@
       packages = lib.genAttrs linuxSystems (
         system:
         let
+          pkgs = nixpkgs.legacyPackages.${system};
           inherit (self.nixosConfigurations."sandbox-${system}".config) microvm;
+          image = pkgs.callPackage ./nix/pkgs/sandbox-image {
+            runner = microvm.declaredRunner;
+            inherit (microvm) volumes;
+          };
         in
         {
           default = microvm.declaredRunner;
           runner = microvm.declaredRunner;
-          selkies = nixpkgs.legacyPackages.${system}.callPackage ./nix/pkgs/selkies { };
+          inherit image;
+          orchestrator = pkgs.callPackage ./nix/pkgs/orchestrator { inherit image; };
+          selkies = pkgs.callPackage ./nix/pkgs/selkies { };
         }
       );
 
@@ -62,6 +69,7 @@
               else
                 [
                   pkgs.firecracker
+                  pkgs.go
                   pkgs.jq
                   pkgs.curl
                   pkgs.socat
