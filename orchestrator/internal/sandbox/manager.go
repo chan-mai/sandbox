@@ -56,7 +56,6 @@ const (
 	memoryFile     = "memory"
 	hibernateDir   = "hibernate"
 	apiWaitTimeout = 10 * time.Second
-	stopTimeout    = 5 * time.Second
 	// sync, poweroff要求から電源断までの上限
 	shutdownTimeout = 30 * time.Second
 )
@@ -684,29 +683,28 @@ func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error
 	if err != nil {
 		return fmt.Errorf("start firecracker: %w", err)
 	}
-	// exec完了前のcommはorchestrator, 終了判定はWaitで実施
-	exited := make(chan struct{})
-	go func() {
-		cmd.Wait()
-		close(exited)
-	}()
-
-	e.vm.PID = cmd.Process.Pid
+	wctx, cancel := context.WithTimeout(ctx, apiWaitTimeout)
+	defer cancel()
+	pid, err := waitJailer(wctx, cmd, e.dir)
+	if err != nil {
+		return fmt.Errorf("%w, see %s", err, filepath.Join(e.dir, consoleLog))
+	}
+	e.vm.PID = pid
 	if err := writeJSON(filepath.Join(e.dir, vmFile), e.vm); err != nil {
 		return err
 	}
 	m.touch(e.vm.ID)
 
-	wctx, cancel := context.WithTimeout(ctx, apiWaitTimeout)
-	defer cancel()
 	c := m.client(e)
 	for {
 		if _, err := c.Info(wctx); err == nil {
 			return nil
 		}
-		select {
-		case <-exited:
+		// exec完了前のcommはjailer
+		if !pidRunning(pid) {
 			return fmt.Errorf("firecracker exited during startup, see %s", filepath.Join(e.dir, consoleLog))
+		}
+		select {
 		case <-wctx.Done():
 			return fmt.Errorf("firecracker api not ready: %w", wctx.Err())
 		case <-time.After(50 * time.Millisecond):
@@ -758,16 +756,10 @@ func (m *Manager) shutdown(ctx context.Context, e *vmEntry) {
 func (m *Manager) kill(e *vmEntry) {
 	pid := e.vm.PID
 	if processAlive(pid, e.dir) {
-		syscall.Kill(pid, syscall.SIGTERM)
-		deadline := time.Now().Add(stopTimeout)
-		for processAlive(pid, e.dir) && time.Now().Before(deadline) {
+		// PID namespaceのinitは親namespaceからのSIGTERM無視
+		syscall.Kill(pid, syscall.SIGKILL)
+		for processAlive(pid, e.dir) {
 			time.Sleep(50 * time.Millisecond)
-		}
-		if processAlive(pid, e.dir) {
-			syscall.Kill(pid, syscall.SIGKILL)
-			for processAlive(pid, e.dir) {
-				time.Sleep(50 * time.Millisecond)
-			}
 		}
 	}
 	e.vm.PID = 0

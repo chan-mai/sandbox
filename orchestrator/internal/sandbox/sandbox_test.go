@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -406,7 +407,7 @@ func TestJailUIDAndArgs(t *testing.T) {
 	want := JailExecCommand + " -src /var/lib/sandbox/vms/vm-0000000b -root " + m.root + "/jail/firecracker/vm-0000000b/root" +
 		" -bind /nix/store/aaaa-firecracker -bind /nix/store/bbbb-glibc -- /nix/store/aaaa-firecracker/bin/jailer" +
 		" --id vm-0000000b --exec-file /nix/store/aaaa-firecracker/bin/firecracker --uid 900001 --gid 900001" +
-		" --chroot-base-dir " + m.root + "/jail --cgroup-version 2 --netns /run/netns/sbx-0000000b -- --api-sock api.sock"
+		" --chroot-base-dir " + m.root + "/jail --cgroup-version 2 --new-pid-ns --netns /run/netns/sbx-0000000b -- --api-sock api.sock"
 	if got != want {
 		t.Errorf("args\n got %s\nwant %s", got, want)
 	}
@@ -550,5 +551,26 @@ func TestCgroupArgs(t *testing.T) {
 	m.opts.CgroupParent = ""
 	if args, err := m.cgroupArgs(&vmEntry{}); err != nil || args != nil {
 		t.Errorf("disabled: %v, %v", args, err)
+	}
+}
+
+func TestPIDRunning(t *testing.T) {
+	if !pidRunning(os.Getpid()) {
+		t.Error("own pid not running")
+	}
+	cmd := exec.Command("true")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	for deadline := time.Now().Add(5 * time.Second); pidRunning(pid); {
+		if time.Now().After(deadline) {
+			t.Fatal("exited child still running")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cmd.Wait()
+	if pidRunning(pid) {
+		t.Error("reaped pid running")
 	}
 }

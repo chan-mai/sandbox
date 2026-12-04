@@ -1,10 +1,13 @@
 package sandbox
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,6 +19,8 @@ const (
 	jailUIDRange    = 1 << 16
 	restoreState    = "restore.vmstate"
 	snapshotTmpDir  = "snapshot.tmp"
+	// jailer規約: <exec名>.pid
+	jailPIDFile = "firecracker.pid"
 )
 
 func (m *Manager) jailBase() string { return filepath.Join(m.root, "jail") }
@@ -72,7 +77,7 @@ func (m *Manager) jailWritableDir(e *vmEntry, dir string) error {
 
 // 前回起動時のjailer生成物, 再作成時のEEXIST回避
 func clearJailArtifacts(dir string) error {
-	for _, name := range []string{"dev", "sys", "run", "firecracker", "firecracker.pid"} {
+	for _, name := range []string{"dev", "sys", "run", "firecracker", jailPIDFile} {
 		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
 			return err
 		}
@@ -80,7 +85,7 @@ func clearJailArtifacts(dir string) error {
 	return nil
 }
 
-// ヘルパー, jailer, firecrackerの順にexec, PID不変
+// jailerはfork後に終了, firecrackerは新PID namespaceのPID 1
 func (m *Manager) jailArgs(e *vmEntry, gen *generation, fcArgs []string) ([]string, error) {
 	cg, err := m.cgroupArgs(e)
 	if err != nil {
@@ -98,12 +103,47 @@ func (m *Manager) jailArgs(e *vmEntry, gen *generation, fcArgs []string) ([]stri
 		"--gid", strconv.Itoa(e.vm.UID),
 		"--chroot-base-dir", m.jailBase(),
 		"--cgroup-version", "2",
+		"--new-pid-ns",
 	)
 	args = append(args, cg...)
 	if gen.img.Network != nil {
 		args = append(args, "--netns", filepath.Join("/run/netns", netnsName(e.vm.ID)))
 	}
 	return append(append(args, "--"), fcArgs...), nil
+}
+
+// jailer終了後にchroot内へ書出されたfirecrackerのホスト側PID
+func waitJailer(ctx context.Context, cmd *exec.Cmd, dir string) (int, error) {
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return 0, fmt.Errorf("jailer failed: %w", err)
+		}
+	case <-ctx.Done():
+		cmd.Process.Kill()
+		return 0, fmt.Errorf("jailer did not exit: %w", ctx.Err())
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, jailPIDFile))
+	if err != nil {
+		return 0, fmt.Errorf("read firecracker pid: %w", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		return 0, fmt.Errorf("invalid firecracker pid %q", raw)
+	}
+	return pid, nil
+}
+
+// ゾンビは終了扱い
+func pidRunning(pid int) bool {
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	i := bytes.LastIndexByte(stat, ')')
+	return i >= 0 && i+2 < len(stat) && stat[i+2] != 'Z'
 }
 
 type stringList []string
