@@ -40,7 +40,6 @@ const (
 )
 
 const (
-	cdpPort        = 9222
 	apiSocket      = "api.sock"
 	vsockSocket    = "notify.vsock"
 	configFile     = "config.json"
@@ -101,6 +100,12 @@ type Manager struct {
 	snapMu sync.RWMutex
 	snaps  map[string]*Snapshot
 }
+
+// ゲストのvsockポート
+const (
+	CDPPort     = 9222
+	DesktopPort = 8080
+)
 
 var idPattern = regexp.MustCompile(`^(vm|snap)-[0-9a-f]{8}$`)
 
@@ -530,7 +535,7 @@ func (m *Manager) status(ctx context.Context, e *vmEntry, probe bool) VMStatus {
 		ready := false
 		if st.State == StateRunning {
 			pctx, cancel := context.WithTimeout(ctx, time.Second)
-			ready = probeHTTP(pctx, st.VsockUDS, cdpPort, "/json/version")
+			ready = probeHTTP(pctx, st.VsockUDS, CDPPort, "/json/version")
 			cancel()
 		}
 		st.Ready = &ready
@@ -563,6 +568,18 @@ func (m *Manager) List(ctx context.Context) []VMStatus {
 	}
 	slices.SortFunc(out, func(a, b VMStatus) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	return out
+}
+
+// 中継用, 稼働中VMのみ
+func (m *Manager) VsockUDS(ctx context.Context, id string) (string, error) {
+	st, err := m.Get(ctx, id, false)
+	if err != nil {
+		return "", err
+	}
+	if st.State != StateRunning {
+		return "", fmt.Errorf("vm %s is %s: %w", id, st.State, ErrConflict)
+	}
+	return st.VsockUDS, nil
 }
 
 // CDPの応答で起動完了を判定

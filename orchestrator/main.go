@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -30,10 +31,14 @@ func main() {
 	imagePath := flag.String("image", "", "path to image.json built by the flake package \"image\"")
 	stateDir := flag.String("state-dir", "/var/lib/sandbox", "directory for VM and snapshot data (must be on btrfs)")
 	listen := flag.String("listen", "127.0.0.1:7070", "HTTP API listen address")
+	tokenFile := flag.String("token-file", "", "file holding the API bearer token, generated if missing (default: <state-dir>/api-token)")
 	hugePages := flag.String("huge-pages", "2M", "machine-config huge_pages for new VMs: None, Transparent, 2M or empty for the value in image.json")
 	flag.Parse()
 
-	if err := run(log, *imagePath, *stateDir, *listen, sandbox.Options{HugePages: *hugePages}); err != nil {
+	if *tokenFile == "" {
+		*tokenFile = filepath.Join(*stateDir, "api-token")
+	}
+	if err := run(log, *imagePath, *stateDir, *listen, *tokenFile, sandbox.Options{HugePages: *hugePages}); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
@@ -58,7 +63,7 @@ func runUffdHandler(log *slog.Logger, args []string) error {
 	return uffd.Serve(context.Background(), ln, *memPath, log, uffd.Options{AcceptTimeout: time.Minute})
 }
 
-func run(log *slog.Logger, imagePath, stateDir, listen string, opts sandbox.Options) error {
+func run(log *slog.Logger, imagePath, stateDir, listen, tokenFile string, opts sandbox.Options) error {
 	if imagePath == "" {
 		return errors.New("-image is required")
 	}
@@ -70,10 +75,14 @@ func run(log *slog.Logger, imagePath, stateDir, listen string, opts sandbox.Opti
 	if err != nil {
 		return err
 	}
+	auth, err := api.LoadAuth(tokenFile)
+	if err != nil {
+		return err
+	}
 
 	srv := &http.Server{
 		Addr:              listen,
-		Handler:           api.New(m, log),
+		Handler:           api.New(m, auth, log),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

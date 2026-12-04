@@ -14,12 +14,13 @@ import (
 const defaultReadyTimeout = 120 * time.Second
 
 type Server struct {
-	m   *sandbox.Manager
-	log *slog.Logger
+	m    *sandbox.Manager
+	auth *Auth
+	log  *slog.Logger
 }
 
-func New(m *sandbox.Manager, log *slog.Logger) http.Handler {
-	s := &Server{m: m, log: log}
+func New(m *sandbox.Manager, auth *Auth, log *slog.Logger) http.Handler {
+	s := &Server{m: m, auth: auth, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/vms", s.createVM)
 	mux.HandleFunc("GET /v1/vms", s.listVMs)
@@ -34,7 +35,14 @@ func New(m *sandbox.Manager, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /v1/snapshots/{id}", s.getSnapshot)
 	mux.HandleFunc("DELETE /v1/snapshots/{id}", s.deleteSnapshot)
 	mux.HandleFunc("POST /v1/snapshots/{id}/restore", s.restoreSnapshot)
-	return s.logRequests(mux)
+	mux.HandleFunc("POST /v1/vms/{id}/access", s.createAccess)
+
+	root := http.NewServeMux()
+	root.Handle("/v1/", auth.requireAPI(mux))
+	// 認証はVM単位のアクセストークン
+	root.HandleFunc("/vms/{id}/desktop/", s.proxyVM(sandbox.DesktopPort, false))
+	root.HandleFunc("/vms/{id}/cdp/", s.proxyVM(sandbox.CDPPort, true))
+	return s.logRequests(root)
 }
 
 func (s *Server) createVM(w http.ResponseWriter, r *http.Request) {
@@ -179,6 +187,9 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.code = code
 	r.ResponseWriter.WriteHeader(code)
 }
+
+// WebSocket中継時のHijack用
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
