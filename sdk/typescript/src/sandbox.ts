@@ -1,15 +1,7 @@
-import { Client, type ClientOptions } from "./client.js";
-import { Pty, type PtyOptions } from "./pty.js";
-import type {
-  CreateOptions,
-  ExecOptions,
-  ExecResult,
-  FileEntry,
-  PortPreview,
-  RestoreOptions,
-  SandboxInfo,
-  SnapshotInfo,
-} from "./types.js";
+import { Client, type ClientOptions } from './client.js';
+import { Pty, type PtyOptions } from './pty.js';
+
+import type { CreateOptions, ExecOptions, ExecResult, FileEntry, PortPreview, RestoreOptions, SandboxInfo, SnapshotInfo } from './types.js';
 
 const accessTTLSeconds = 3600;
 // 期限切れ直前の要求失敗回避
@@ -17,318 +9,318 @@ const accessRenewMarginMs = 5 * 60 * 1000;
 const defaultReadyTimeoutMs = 120_000;
 
 type AccessResponse = {
-  token: string;
-  expires_at: string;
-  desktop_url: string;
-  cdp_url: string;
-  agent_url: string;
+	token: string;
+	expires_at: string;
+	desktop_url: string;
+	cdp_url: string;
+	agent_url: string;
 };
 
 type Access = {
-  token: string;
-  expiresAt: number;
-  desktopURL: string;
-  cdpURL: string;
-  agentURL: string;
+	token: string;
+	expiresAt: number;
+	desktopURL: string;
+	cdpURL: string;
+	agentURL: string;
 };
 
 export type SandboxOptions = ClientOptions & { client?: Client };
 
 function clientOf(opts: SandboxOptions): Client {
-  return opts.client ?? new Client(opts);
+	return opts.client ?? new Client(opts);
 }
 
 function readyQuery(timeoutMs: number | undefined): Record<string, string> {
-  return { wait: "ready", timeout: `${timeoutMs ?? defaultReadyTimeoutMs}ms` };
+	return { wait: 'ready', timeout: `${timeoutMs ?? defaultReadyTimeoutMs}ms` };
 }
 
 export class Sandbox {
-  readonly client: Client;
-  info: SandboxInfo;
-  #access: Access | undefined;
-  #accessPending: Promise<Access> | undefined;
+	readonly client: Client;
+	info: SandboxInfo;
+	#access: Access | undefined;
+	#accessPending: Promise<Access> | undefined;
 
-  readonly files: SandboxFiles;
-  readonly pty: SandboxPty;
-  readonly browser: SandboxBrowser;
-  readonly desktop: SandboxDesktop;
+	readonly files: SandboxFiles;
+	readonly pty: SandboxPty;
+	readonly browser: SandboxBrowser;
+	readonly desktop: SandboxDesktop;
 
-  private constructor(client: Client, info: SandboxInfo) {
-    this.client = client;
-    this.info = info;
-    this.files = new SandboxFiles(this);
-    this.pty = new SandboxPty(this);
-    this.browser = new SandboxBrowser(this);
-    this.desktop = new SandboxDesktop(this);
-  }
+	private constructor(client: Client, info: SandboxInfo) {
+		this.client = client;
+		this.info = info;
+		this.files = new SandboxFiles(this);
+		this.pty = new SandboxPty(this);
+		this.browser = new SandboxBrowser(this);
+		this.desktop = new SandboxDesktop(this);
+	}
 
-  get id(): string {
-    return this.info.id;
-  }
+	get id(): string {
+		return this.info.id;
+	}
 
-  static async create(opts: CreateOptions & SandboxOptions = {}): Promise<Sandbox> {
-    const client = clientOf(opts);
-    const body: Record<string, number> = {};
-    if (opts.cpu !== undefined) body.vcpus = opts.cpu;
-    if (opts.memory !== undefined) body.memory_mib = opts.memory;
-    if (opts.idleTimeout !== undefined) body.idle_timeout = opts.idleTimeout;
-    const info = await client.api<SandboxInfo>("POST", "/v1/vms", body, readyQuery(opts.readyTimeout));
-    return new Sandbox(client, info);
-  }
+	static async create(opts: CreateOptions & SandboxOptions = {}): Promise<Sandbox> {
+		const client = clientOf(opts);
+		const body: Record<string, number> = {};
+		if (opts.cpu !== undefined) body.vcpus = opts.cpu;
+		if (opts.memory !== undefined) body.memory_mib = opts.memory;
+		if (opts.idleTimeout !== undefined) body.idle_timeout = opts.idleTimeout;
+		const info = await client.api<SandboxInfo>('POST', '/v1/vms', body, readyQuery(opts.readyTimeout));
+		return new Sandbox(client, info);
+	}
 
-  static async restore(snapshotId: string, opts: RestoreOptions & SandboxOptions = {}): Promise<Sandbox> {
-    const client = clientOf(opts);
-    const body = opts.idleTimeout === undefined ? {} : { idle_timeout: opts.idleTimeout };
-    const info = await client.api<SandboxInfo>(
-      "POST",
-      `/v1/snapshots/${encodeURIComponent(snapshotId)}/restore`,
-      body,
-      readyQuery(opts.readyTimeout),
-    );
-    return new Sandbox(client, info);
-  }
+	static async restore(snapshotId: string, opts: RestoreOptions & SandboxOptions = {}): Promise<Sandbox> {
+		const client = clientOf(opts);
+		const body = opts.idleTimeout === undefined ? {} : { idle_timeout: opts.idleTimeout };
+		const info = await client.api<SandboxInfo>(
+			'POST',
+			`/v1/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+			body,
+			readyQuery(opts.readyTimeout),
+		);
+		return new Sandbox(client, info);
+	}
 
-  static async get(id: string, opts: SandboxOptions = {}): Promise<Sandbox> {
-    const client = clientOf(opts);
-    return new Sandbox(client, await client.api<SandboxInfo>("GET", `/v1/vms/${encodeURIComponent(id)}`));
-  }
+	static async get(id: string, opts: SandboxOptions = {}): Promise<Sandbox> {
+		const client = clientOf(opts);
+		return new Sandbox(client, await client.api<SandboxInfo>('GET', `/v1/vms/${encodeURIComponent(id)}`));
+	}
 
-  static async list(opts: SandboxOptions = {}): Promise<Sandbox[]> {
-    const client = clientOf(opts);
-    const infos = await client.api<SandboxInfo[]>("GET", "/v1/vms");
-    return infos.map((info) => new Sandbox(client, info));
-  }
+	static async list(opts: SandboxOptions = {}): Promise<Sandbox[]> {
+		const client = clientOf(opts);
+		const infos = await client.api<SandboxInfo[]>('GET', '/v1/vms');
+		return infos.map(info => new Sandbox(client, info));
+	}
 
-  static async listSnapshots(opts: SandboxOptions = {}): Promise<SnapshotInfo[]> {
-    return clientOf(opts).api<SnapshotInfo[]>("GET", "/v1/snapshots");
-  }
+	static async listSnapshots(opts: SandboxOptions = {}): Promise<SnapshotInfo[]> {
+		return clientOf(opts).api<SnapshotInfo[]>('GET', '/v1/snapshots');
+	}
 
-  static async getSnapshot(snapshotId: string, opts: SandboxOptions = {}): Promise<SnapshotInfo> {
-    return clientOf(opts).api<SnapshotInfo>("GET", `/v1/snapshots/${encodeURIComponent(snapshotId)}`);
-  }
+	static async getSnapshot(snapshotId: string, opts: SandboxOptions = {}): Promise<SnapshotInfo> {
+		return clientOf(opts).api<SnapshotInfo>('GET', `/v1/snapshots/${encodeURIComponent(snapshotId)}`);
+	}
 
-  static async deleteSnapshot(snapshotId: string, opts: SandboxOptions = {}): Promise<void> {
-    await clientOf(opts).api<void>("DELETE", `/v1/snapshots/${encodeURIComponent(snapshotId)}`);
-  }
+	static async deleteSnapshot(snapshotId: string, opts: SandboxOptions = {}): Promise<void> {
+		await clientOf(opts).api<void>('DELETE', `/v1/snapshots/${encodeURIComponent(snapshotId)}`);
+	}
 
-  async refresh(): Promise<SandboxInfo> {
-    this.info = await this.client.api<SandboxInfo>("GET", this.path());
-    return this.info;
-  }
+	async refresh(): Promise<SandboxInfo> {
+		this.info = await this.client.api<SandboxInfo>('GET', this.path());
+		return this.info;
+	}
 
-  path(suffix = ""): string {
-    return `/v1/vms/${encodeURIComponent(this.id)}${suffix}`;
-  }
+	path(suffix = ''): string {
+		return `/v1/vms/${encodeURIComponent(this.id)}${suffix}`;
+	}
 
-  // 休止, 停止中はGateway経由の要求で自動起動
-  async exec(command: string, opts: ExecOptions = {}): Promise<ExecResult> {
-    const res = await this.agent<{
-      exit_code: number;
-      stdout: string;
-      stderr: string;
-      stdout_truncated?: boolean;
-      stderr_truncated?: boolean;
-      timed_out?: boolean;
-    }>("POST", "/exec", {
-      command,
-      cwd: opts.cwd,
-      env: opts.env,
-      stdin: opts.stdin,
-      timeout: opts.timeout === undefined ? undefined : `${opts.timeout}ms`,
-    });
-    return {
-      exitCode: res.exit_code,
-      stdout: res.stdout,
-      stderr: res.stderr,
-      stdoutTruncated: res.stdout_truncated ?? false,
-      stderrTruncated: res.stderr_truncated ?? false,
-      timedOut: res.timed_out ?? false,
-    };
-  }
+	// 休止, 停止中はGateway経由の要求で自動起動
+	async exec(command: string, opts: ExecOptions = {}): Promise<ExecResult> {
+		const res = await this.agent<{
+			exit_code: number;
+			stdout: string;
+			stderr: string;
+			stdout_truncated?: boolean;
+			stderr_truncated?: boolean;
+			timed_out?: boolean;
+		}>('POST', '/exec', {
+			command,
+			cwd: opts.cwd,
+			env: opts.env,
+			stdin: opts.stdin,
+			timeout: opts.timeout === undefined ? undefined : `${opts.timeout}ms`,
+		});
+		return {
+			exitCode: res.exit_code,
+			stdout: res.stdout,
+			stderr: res.stderr,
+			stdoutTruncated: res.stdout_truncated ?? false,
+			stderrTruncated: res.stderr_truncated ?? false,
+			timedOut: res.timed_out ?? false,
+		};
+	}
 
-  async exposePort(port: number, opts: { ttlSeconds?: number } = {}): Promise<PortPreview> {
-    const res = await this.client.api<{ url: string; token: string; expires_at: string }>(
-      "POST",
-      this.path(`/ports/${port}/access`),
-      undefined,
-      { ttl: `${opts.ttlSeconds ?? accessTTLSeconds}s` },
-    );
-    return { url: res.url, token: res.token, expiresAt: new Date(res.expires_at) };
-  }
+	async exposePort(port: number, opts: { ttlSeconds?: number } = {}): Promise<PortPreview> {
+		const res = await this.client.api<{ url: string; token: string; expires_at: string }>(
+			'POST',
+			this.path(`/ports/${port}/access`),
+			undefined,
+			{ ttl: `${opts.ttlSeconds ?? accessTTLSeconds}s` },
+		);
+		return { url: res.url, token: res.token, expiresAt: new Date(res.expires_at) };
+	}
 
-  async snapshot(): Promise<SnapshotInfo> {
-    return this.client.api<SnapshotInfo>("POST", this.path("/snapshots"));
-  }
+	async snapshot(): Promise<SnapshotInfo> {
+		return this.client.api<SnapshotInfo>('POST', this.path('/snapshots'));
+	}
 
-  async hibernate(): Promise<SandboxInfo> {
-    return this.action("hibernate");
-  }
+	async hibernate(): Promise<SandboxInfo> {
+		return this.action('hibernate');
+	}
 
-  async start(): Promise<SandboxInfo> {
-    return this.action("start");
-  }
+	async start(): Promise<SandboxInfo> {
+		return this.action('start');
+	}
 
-  async stop(): Promise<SandboxInfo> {
-    return this.action("stop");
-  }
+	async stop(): Promise<SandboxInfo> {
+		return this.action('stop');
+	}
 
-  async pause(): Promise<SandboxInfo> {
-    return this.action("pause");
-  }
+	async pause(): Promise<SandboxInfo> {
+		return this.action('pause');
+	}
 
-  async resume(): Promise<SandboxInfo> {
-    return this.action("resume");
-  }
+	async resume(): Promise<SandboxInfo> {
+		return this.action('resume');
+	}
 
-  async delete(): Promise<void> {
-    await this.client.api<void>("DELETE", this.path());
-  }
+	async delete(): Promise<void> {
+		await this.client.api<void>('DELETE', this.path());
+	}
 
-  async [Symbol.asyncDispose](): Promise<void> {
-    await this.delete();
-  }
+	async [Symbol.asyncDispose](): Promise<void> {
+		await this.delete();
+	}
 
-  private async action(name: string): Promise<SandboxInfo> {
-    this.info = await this.client.api<SandboxInfo>("POST", this.path(`/${name}`));
-    return this.info;
-  }
+	private async action(name: string): Promise<SandboxInfo> {
+		this.info = await this.client.api<SandboxInfo>('POST', this.path(`/${name}`));
+		return this.info;
+	}
 
-  // VM単位のアクセストークン, 期限前に再発行
-  async access(): Promise<Access> {
-    if (this.#access && this.#access.expiresAt - Date.now() > accessRenewMarginMs) {
-      return this.#access;
-    }
-    this.#accessPending ??= this.client
-      .api<AccessResponse>("POST", this.path("/access"), undefined, { ttl: `${accessTTLSeconds}s` })
-      .then((res) => {
-        this.#access = {
-          token: res.token,
-          expiresAt: Date.parse(res.expires_at),
-          desktopURL: res.desktop_url,
-          cdpURL: res.cdp_url,
-          agentURL: res.agent_url,
-        };
-        return this.#access;
-      })
-      .finally(() => {
-        this.#accessPending = undefined;
-      });
-    return this.#accessPending;
-  }
+	// VM単位のアクセストークン, 期限前に再発行
+	async access(): Promise<Access> {
+		if (this.#access && this.#access.expiresAt - Date.now() > accessRenewMarginMs) {
+			return this.#access;
+		}
+		this.#accessPending ??= this.client
+			.api<AccessResponse>('POST', this.path('/access'), undefined, { ttl: `${accessTTLSeconds}s` })
+			.then(res => {
+				this.#access = {
+					token: res.token,
+					expiresAt: Date.parse(res.expires_at),
+					desktopURL: res.desktop_url,
+					cdpURL: res.cdp_url,
+					agentURL: res.agent_url,
+				};
+				return this.#access;
+			})
+			.finally(() => {
+				this.#accessPending = undefined;
+			});
+		return this.#accessPending;
+	}
 
-  async agent<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const a = await this.access();
-    return this.client.request<T>(method, a.agentURL + path, `Bearer ${a.token}`, body);
-  }
+	async agent<T>(method: string, path: string, body?: unknown): Promise<T> {
+		const a = await this.access();
+		return this.client.request<T>(method, a.agentURL + path, `Bearer ${a.token}`, body);
+	}
 
-  async agentRaw(method: string, path: string, body?: BodyInit): Promise<Response> {
-    const a = await this.access();
-    return this.client.raw(method, a.agentURL + path, `Bearer ${a.token}`, body);
-  }
+	async agentRaw(method: string, path: string, body?: BodyInit): Promise<Response> {
+		const a = await this.access();
+		return this.client.raw(method, a.agentURL + path, `Bearer ${a.token}`, body);
+	}
 }
 
 function filesQuery(path: string, extra: Record<string, string> = {}): string {
-  return "?" + new URLSearchParams({ path, ...extra }).toString();
+	return '?' + new URLSearchParams({ path, ...extra }).toString();
 }
 
 export class SandboxFiles {
-  readonly #sb: Sandbox;
+	readonly #sb: Sandbox;
 
-  constructor(sb: Sandbox) {
-    this.#sb = sb;
-  }
+	constructor(sb: Sandbox) {
+		this.#sb = sb;
+	}
 
-  async read(path: string): Promise<Uint8Array> {
-    const res = await this.#sb.agentRaw("GET", "/files" + filesQuery(path));
-    return new Uint8Array(await res.arrayBuffer());
-  }
+	async read(path: string): Promise<Uint8Array> {
+		const res = await this.#sb.agentRaw('GET', '/files' + filesQuery(path));
+		return new Uint8Array(await res.arrayBuffer());
+	}
 
-  async readText(path: string): Promise<string> {
-    return new TextDecoder().decode(await this.read(path));
-  }
+	async readText(path: string): Promise<string> {
+		return new TextDecoder().decode(await this.read(path));
+	}
 
-  // 親ディレクトリ自動作成, 一時ファイル経由で置換
-  async write(path: string, data: string | Uint8Array<ArrayBuffer>, opts: { mode?: number } = {}): Promise<void> {
-    const extra: Record<string, string> = opts.mode === undefined ? {} : { mode: "0" + opts.mode.toString(8) };
-    const body = typeof data === "string" ? new TextEncoder().encode(data) : data;
-    await this.#sb.agentRaw("PUT", "/files" + filesQuery(path, extra), body);
-  }
+	// 親ディレクトリ自動作成, 一時ファイル経由で置換
+	async write(path: string, data: string | Uint8Array<ArrayBuffer>, opts: { mode?: number } = {}): Promise<void> {
+		const extra: Record<string, string> = opts.mode === undefined ? {} : { mode: '0' + opts.mode.toString(8) };
+		const body = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+		await this.#sb.agentRaw('PUT', '/files' + filesQuery(path, extra), body);
+	}
 
-  async mkdir(path: string): Promise<void> {
-    await this.#sb.agentRaw("PUT", "/files" + filesQuery(path, { type: "directory" }));
-  }
+	async mkdir(path: string): Promise<void> {
+		await this.#sb.agentRaw('PUT', '/files' + filesQuery(path, { type: 'directory' }));
+	}
 
-  async list(path: string): Promise<FileEntry[]> {
-    return this.#sb.agent<FileEntry[]>("GET", "/files" + filesQuery(path));
-  }
+	async list(path: string): Promise<FileEntry[]> {
+		return this.#sb.agent<FileEntry[]>('GET', '/files' + filesQuery(path));
+	}
 
-  async stat(path: string): Promise<FileEntry> {
-    return this.#sb.agent<FileEntry>("GET", "/stat" + filesQuery(path));
-  }
+	async stat(path: string): Promise<FileEntry> {
+		return this.#sb.agent<FileEntry>('GET', '/stat' + filesQuery(path));
+	}
 
-  async remove(path: string, opts: { recursive?: boolean } = {}): Promise<void> {
-    await this.#sb.agentRaw("DELETE", "/files" + filesQuery(path, opts.recursive ? { recursive: "true" } : {}));
-  }
+	async remove(path: string, opts: { recursive?: boolean } = {}): Promise<void> {
+		await this.#sb.agentRaw('DELETE', '/files' + filesQuery(path, opts.recursive ? { recursive: 'true' } : {}));
+	}
 }
 
 export class SandboxPty {
-  readonly #sb: Sandbox;
+	readonly #sb: Sandbox;
 
-  constructor(sb: Sandbox) {
-    this.#sb = sb;
-  }
+	constructor(sb: Sandbox) {
+		this.#sb = sb;
+	}
 
-  // WebSocketのヘッダ指定不可, トークンはクエリで送信
-  async create(opts: PtyOptions = {}): Promise<Pty> {
-    const a = await this.#sb.access();
-    const u = new URL(a.agentURL + "/pty");
-    u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-    u.searchParams.set("access_token", a.token);
-    if (opts.cols !== undefined) u.searchParams.set("cols", String(opts.cols));
-    if (opts.rows !== undefined) u.searchParams.set("rows", String(opts.rows));
-    if (opts.cwd !== undefined) u.searchParams.set("cwd", opts.cwd);
-    return Pty.open(u.toString());
-  }
+	// WebSocketのヘッダ指定不可, トークンはクエリで送信
+	async create(opts: PtyOptions = {}): Promise<Pty> {
+		const a = await this.#sb.access();
+		const u = new URL(a.agentURL + '/pty');
+		u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+		u.searchParams.set('access_token', a.token);
+		if (opts.cols !== undefined) u.searchParams.set('cols', String(opts.cols));
+		if (opts.rows !== undefined) u.searchParams.set('rows', String(opts.rows));
+		if (opts.cwd !== undefined) u.searchParams.set('cwd', opts.cwd);
+		return Pty.open(u.toString());
+	}
 }
 
 export type CDPEndpoint = {
-  url: string;
-  headers: Record<string, string>;
+	url: string;
+	headers: Record<string, string>;
 };
 
 export class SandboxBrowser {
-  readonly #sb: Sandbox;
+	readonly #sb: Sandbox;
 
-  constructor(sb: Sandbox) {
-    this.#sb = sb;
-  }
+	constructor(sb: Sandbox) {
+		this.#sb = sb;
+	}
 
-  async cdpEndpoint(): Promise<CDPEndpoint> {
-    const a = await this.#sb.access();
-    return { url: a.cdpURL, headers: { authorization: `Bearer ${a.token}` } };
-  }
+	async cdpEndpoint(): Promise<CDPEndpoint> {
+		const a = await this.#sb.access();
+		return { url: a.cdpURL, headers: { authorization: `Bearer ${a.token}` } };
+	}
 
-  async connect(): Promise<import("playwright-core").Browser> {
-    let pw: typeof import("playwright-core");
-    try {
-      pw = await import("playwright-core");
-    } catch {
-      throw new Error("browser.connect() requires the optional peer dependency playwright-core");
-    }
-    const ep = await this.cdpEndpoint();
-    return pw.chromium.connectOverCDP(ep.url, { headers: ep.headers });
-  }
+	async connect(): Promise<import('playwright-core').Browser> {
+		let pw: typeof import('playwright-core');
+		try {
+			pw = await import('playwright-core');
+		} catch {
+			throw new Error('browser.connect() requires the optional peer dependency playwright-core');
+		}
+		const ep = await this.cdpEndpoint();
+		return pw.chromium.connectOverCDP(ep.url, { headers: ep.headers });
+	}
 }
 
 export class SandboxDesktop {
-  readonly #sb: Sandbox;
+	readonly #sb: Sandbox;
 
-  constructor(sb: Sandbox) {
-    this.#sb = sb;
-  }
+	constructor(sb: Sandbox) {
+		this.#sb = sb;
+	}
 
-  // URLにアクセストークン含む, ブラウザでそのまま表示可
-  async getURL(): Promise<string> {
-    return (await this.#sb.access()).desktopURL;
-  }
+	// URLにアクセストークン含む, ブラウザでそのまま表示可
+	async getURL(): Promise<string> {
+		return (await this.#sb.access()).desktopURL;
+	}
 }

@@ -1,87 +1,87 @@
-export type SandboxState = "running" | "paused" | "stopped" | "hibernated" | "unknown";
+export type SandboxState = 'running' | 'paused' | 'stopped' | 'hibernated' | 'unknown';
 
 export type Shape = {
-  vcpus: number;
-  memory_mib: number;
+	vcpus: number;
+	memory_mib: number;
 };
 
 export type ImageInfo = {
-  id: string;
-  store_path?: string;
-  firecracker_version: string;
-  snapshot_format: string;
-  kernel_version: string;
-  arch: string;
-  cpu_template: string;
-  registered_at: string;
+	id: string;
+	store_path?: string;
+	firecracker_version: string;
+	snapshot_format: string;
+	kernel_version: string;
+	arch: string;
+	cpu_template: string;
+	registered_at: string;
 };
 
 // GET /v1/vms/{id}の応答
 export type SandboxInfo = {
-  id: string;
-  created_at: string;
-  snapshot_id?: string;
-  state: SandboxState;
-  ready?: boolean;
-  shape: Shape;
-  idle_timeout?: number;
-  image: ImageInfo;
-  last_active_at?: string;
+	id: string;
+	created_at: string;
+	snapshot_id?: string;
+	state: SandboxState;
+	ready?: boolean;
+	shape: Shape;
+	idle_timeout?: number;
+	image: ImageInfo;
+	last_active_at?: string;
 };
 
 export type SnapshotInfo = {
-  id: string;
-  vm_id: string;
-  created_at: string;
-  shape: Shape;
-  image: ImageInfo;
+	id: string;
+	vm_id: string;
+	created_at: string;
+	shape: Shape;
+	image: ImageInfo;
 };
 
 export type CreateOptions = {
-  // -shapesで許可した組み合わせのみ
-  cpu?: number;
-  // MiB
-  memory?: number;
-  // 秒, 0で自動休止無効, 省略時はorchestrator既定値
-  idleTimeout?: number;
-  // 起動完了待ち上限, ミリ秒
-  readyTimeout?: number;
+	// -shapesで許可した組み合わせのみ
+	cpu?: number;
+	// MiB
+	memory?: number;
+	// 秒, 0で自動休止無効, 省略時はorchestrator既定値
+	idleTimeout?: number;
+	// 起動完了待ち上限, ミリ秒
+	readyTimeout?: number;
 };
 
 export type RestoreOptions = {
-  idleTimeout?: number;
-  readyTimeout?: number;
+	idleTimeout?: number;
+	readyTimeout?: number;
 };
 
 export type ExecOptions = {
-  cwd?: string;
-  env?: Record<string, string>;
-  stdin?: string;
-  // ミリ秒
-  timeout?: number;
+	cwd?: string;
+	env?: Record<string, string>;
+	stdin?: string;
+	// ミリ秒
+	timeout?: number;
 };
 
 export type ExecResult = {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  stdoutTruncated: boolean;
-  stderrTruncated: boolean;
-  timedOut: boolean;
+	exitCode: number;
+	stdout: string;
+	stderr: string;
+	stdoutTruncated: boolean;
+	stderrTruncated: boolean;
+	timedOut: boolean;
 };
 
 export type FileEntry = {
-  name: string;
-  path?: string;
-  type: "file" | "directory" | "symlink" | "other";
-  size: number;
-  mode: string;
-  modified: string;
-  target?: string;
+	name: string;
+	path?: string;
+	type: 'file' | 'directory' | 'symlink' | 'other';
+	size: number;
+	mode: string;
+	modified: string;
+	target?: string;
 };
 
 export type PortPreview = {
-  url: string;
-  token: string;
-  expiresAt: Date;
+	url: string;
+	token: string;
+	expiresAt: Date;
 };
