@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -150,7 +151,7 @@ func (m *Manager) busyReason(ctx context.Context, e *vmEntry, pid int) string {
 	actx, cancel := context.WithTimeout(ctx, activityTimeout)
 	defer cancel()
 	var ga guestActivity
-	if err := getJSON(actx, filepath.Join(e.dir, vsockSocket), AgentPort, "/activity", &ga); err != nil {
+	if err := doJSON(actx, filepath.Join(e.dir, vsockSocket), AgentPort, http.MethodGet, "/activity", nil, &ga); err != nil {
 		return "guest agent unavailable: " + err.Error()
 	}
 	cur := &activitySample{pid: pid, at: time.Now(), cpuBusy: ga.CPU.Busy, cpuTotal: ga.CPU.Total}

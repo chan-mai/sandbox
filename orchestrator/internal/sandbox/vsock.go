@@ -2,9 +2,11 @@ package sandbox
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -46,7 +48,20 @@ func DialVsock(ctx context.Context, udsPath string, port uint32) (net.Conn, erro
 	return &vsockConn{Conn: conn, r: br}, nil
 }
 
-func getJSON(ctx context.Context, udsPath string, port uint32, path string, v any) error {
+// in: nil時は本文なし
+func doJSON(ctx context.Context, udsPath string, port uint32, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, "http://localhost"+path, body)
+	if err != nil {
+		return err
+	}
 	conn, err := DialVsock(ctx, udsPath, port)
 	if err != nil {
 		return err
@@ -54,10 +69,6 @@ func getJSON(ctx context.Context, udsPath string, port uint32, path string, v an
 	defer conn.Close()
 	if deadline, ok := ctx.Deadline(); ok {
 		conn.SetDeadline(deadline)
-	}
-	req, err := http.NewRequest(http.MethodGet, "http://localhost"+path, nil)
-	if err != nil {
-		return err
 	}
 	if err := req.Write(conn); err != nil {
 		return err
@@ -68,9 +79,9 @@ func getJSON(ctx context.Context, udsPath string, port uint32, path string, v an
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: %s", path, resp.Status)
+		return fmt.Errorf("%s %s: %s", method, path, resp.Status)
 	}
-	return json.NewDecoder(resp.Body).Decode(v)
+	return json.NewDecoder(resp.Body).Decode(out)
 }
 
 func probeHTTP(ctx context.Context, udsPath string, port uint32, path string) bool {

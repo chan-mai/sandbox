@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,6 +56,8 @@ const (
 	hibernateDir   = "hibernate"
 	apiWaitTimeout = 10 * time.Second
 	stopTimeout    = 5 * time.Second
+	// sync, poweroff要求から電源断までの上限
+	shutdownTimeout = 30 * time.Second
 )
 
 type VM struct {
@@ -571,6 +574,46 @@ func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error
 	}
 }
 
+// 呼び出し側でe.mu取得済み, 失敗時は呼び出し側のkillで強制終了
+func (m *Manager) shutdown(ctx context.Context, e *vmEntry) {
+	if !processAlive(e.vm.PID, e.dir) {
+		return
+	}
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, shutdownTimeout)
+	defer cancel()
+	c := m.client(e)
+	if info, err := c.Info(ctx); err == nil && info.State == firecracker.StatePaused {
+		if err := c.Resume(ctx); err != nil {
+			m.log.Warn("resume before shutdown", "vm", e.vm.ID, "err", err)
+			return
+		}
+	}
+	var res struct {
+		ExitCode int    `json:"exit_code"`
+		Stderr   string `json:"stderr"`
+	}
+	// syncの完了後に応答, poweroffは非同期
+	err := doJSON(ctx, filepath.Join(e.dir, vsockSocket), AgentPort, http.MethodPost, "/exec",
+		map[string]string{"command": "sync && systemctl poweroff --no-block"}, &res)
+	if err == nil && res.ExitCode != 0 {
+		err = fmt.Errorf("exit code %d: %s", res.ExitCode, res.Stderr)
+	}
+	if err != nil {
+		m.log.Warn("guest shutdown request failed, killing vm", "vm", e.vm.ID, "err", err)
+		return
+	}
+	for processAlive(e.vm.PID, e.dir) {
+		select {
+		case <-ctx.Done():
+			m.log.Warn("guest did not power off in time, killing vm", "vm", e.vm.ID)
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	m.log.Info("guest powered off", "vm", e.vm.ID, "elapsed", time.Since(start))
+}
+
 // 呼び出し側でe.mu取得済み
 func (m *Manager) kill(e *vmEntry) {
 	pid := e.vm.PID
@@ -750,6 +793,7 @@ func (m *Manager) Stop(ctx context.Context, id string) (VMStatus, error) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	m.shutdown(ctx, e)
 	m.kill(e)
 	if err := writeJSON(filepath.Join(e.dir, vmFile), e.vm); err != nil {
 		return VMStatus{}, err
