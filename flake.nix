@@ -71,6 +71,7 @@
                 [
                   pkgs.lima
                   pkgs.jq
+                  pkgs.nodejs_26
                 ]
               else
                 [
@@ -81,6 +82,7 @@
                   pkgs.socat
                   pkgs.iproute2
                   pkgs.nftables
+                  pkgs.nodejs_26
                 ];
           };
         }
