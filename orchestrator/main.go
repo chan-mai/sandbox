@@ -21,6 +21,11 @@ import (
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if len(os.Args) > 1 && os.Args[1] == sandbox.JailExecCommand {
+		err := sandbox.RunJailExec(os.Args[2:])
+		log.Error("jail exec failed", "err", err)
+		os.Exit(1)
+	}
 	if len(os.Args) > 1 && os.Args[1] == sandbox.UffdHandlerCommand {
 		if err := runUffdHandler(log, os.Args[2:]); err != nil {
 			log.Error("uffd handler failed", "err", err)
@@ -36,13 +41,14 @@ func main() {
 	hugePages := flag.String("huge-pages", "2M", "machine-config huge_pages for new VMs: None, Transparent, 2M or empty for the value in image.json")
 	base := flag.Bool("base", true, "create new VMs by restoring a base snapshot built in the background at startup")
 	gcRootDir := flag.String("gc-root-dir", "/nix/var/nix/gcroots/sandbox", "directory for nix gc roots of image generations in use, empty disables")
+	jailUIDBase := flag.Int("jail-uid-base", 900000, "first uid/gid assigned to jailed firecracker processes, one per VM")
 	idleHibernate := flag.Duration("idle-hibernate", 30*time.Minute, "hibernate running VMs that show no guest activity for this long, 0 disables")
 	flag.Parse()
 
 	if *tokenFile == "" {
 		*tokenFile = filepath.Join(*stateDir, "api-token")
 	}
-	if err := run(log, *imagePath, *stateDir, *listen, *tokenFile, sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate, GCRootDir: *gcRootDir}); err != nil {
+	if err := run(log, *imagePath, *stateDir, *listen, *tokenFile, sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate, GCRootDir: *gcRootDir, JailUIDBase: *jailUIDBase}); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}

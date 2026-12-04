@@ -66,6 +66,7 @@ type VM struct {
 	SnapshotID string    `json:"snapshot_id,omitempty"`
 	PID        int       `json:"pid,omitempty"`
 	NetIndex   int       `json:"net_index,omitempty"`
+	UID        int       `json:"uid,omitempty"`
 	Image      ImageInfo `json:"image"`
 	// ベーススナップショット作成用, API非公開
 	BaseBuilder bool `json:"base_builder,omitempty"`
@@ -110,6 +111,8 @@ type Options struct {
 	IdleHibernate time.Duration
 	// 空でGC root設定無効
 	GCRootDir string
+	// VMごとにここから一意のuid/gid割当
+	JailUIDBase int
 }
 
 type Manager struct {
@@ -161,6 +164,9 @@ func newID(prefix string) string {
 }
 
 func NewManager(imagePath string, root string, log *slog.Logger, opts Options) (*Manager, error) {
+	if opts.JailUIDBase <= 0 {
+		return nil, fmt.Errorf("invalid jail uid base %d", opts.JailUIDBase)
+	}
 	switch opts.HugePages {
 	case "", "None", "Transparent", "2M":
 	default:
@@ -404,6 +410,16 @@ func (m *Manager) resumeFrom(ctx context.Context, e *vmEntry, sdir string) error
 		m.releaseHugePages(e.vm.ID)
 		return err
 	}
+	if err := m.allocUID(e); err != nil {
+		m.releaseHugePages(e.vm.ID)
+		return err
+	}
+	// chroot外のvmstate読込不可
+	if err := copyFile(filepath.Join(sdir, vmStateFile), filepath.Join(e.dir, restoreState)); err != nil {
+		m.releaseHugePages(e.vm.ID)
+		return err
+	}
+	defer os.Remove(filepath.Join(e.dir, restoreState))
 	handler, err := m.startUffdHandler(e, filepath.Join(sdir, memoryFile))
 	if err != nil {
 		m.releaseHugePages(e.vm.ID)
@@ -411,12 +427,12 @@ func (m *Manager) resumeFrom(ctx context.Context, e *vmEntry, sdir string) error
 	}
 	err = m.launch(ctx, e, false)
 	if err == nil {
-		// ドライブ, vsockは相対パス, 上書き不要
+		// chroot内の相対パス, ドライブ, vsockは上書き不要
 		err = m.client(e).LoadSnapshot(ctx, firecracker.SnapshotLoadParams{
-			SnapshotPath: filepath.Join(sdir, vmStateFile),
+			SnapshotPath: restoreState,
 			MemBackend: firecracker.MemoryBackend{
 				BackendType: "Uffd",
-				BackendPath: filepath.Join(e.dir, uffdSocket),
+				BackendPath: uffdSocket,
 			},
 		})
 	}
@@ -453,6 +469,9 @@ func (m *Manager) discard(e *vmEntry) {
 	m.kill(e)
 	m.teardownNetwork(e)
 	e.mu.Unlock()
+	if err := os.RemoveAll(filepath.Dir(m.jailRoot(e.vm.ID))); err != nil {
+		m.log.Error("delete jail directory", "vm", e.vm.ID, "err", err)
+	}
 	if err := deleteSubvolume(e.dir); err != nil {
 		m.log.Error("delete vm directory", "dir", e.dir, "err", err)
 	}
@@ -479,6 +498,10 @@ func (m *Manager) startUffdHandler(e *vmEntry, memPath string) (*os.Process, err
 		return nil, err
 	}
 	ln.SetUnlinkOnClose(false)
+	if err := os.Chown(sock, e.vm.UID, e.vm.UID); err != nil {
+		ln.Close()
+		return nil, err
+	}
 	lf, err := ln.File()
 	ln.Close()
 	if err != nil {
@@ -543,10 +566,19 @@ func (m *Manager) releaseHugePages(id string) {
 	m.mu.Unlock()
 }
 
-// 呼び出し側でe.mu取得済み, VMの世代のFirecrackerで起動
+// 呼び出し側でe.mu取得済み, VMの世代のFirecrackerをjailer経由で起動
 func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error {
 	gen, err := m.genOf(e.vm.Image)
 	if err != nil {
+		return err
+	}
+	if err := m.allocUID(e); err != nil {
+		return err
+	}
+	if err := clearJailArtifacts(e.dir); err != nil {
+		return err
+	}
+	if err := m.chownJail(e, gen); err != nil {
 		return err
 	}
 	stale, _ := filepath.Glob(filepath.Join(e.dir, vsockSocket+"_*"))
@@ -565,23 +597,18 @@ func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error
 	if err != nil {
 		return err
 	}
-	var cmd *exec.Cmd
-	if gen.img.Network != nil {
-		cmd = exec.Command("ip", append([]string{"netns", "exec", netnsName(e.vm.ID), gen.img.Firecracker}, args...)...)
-	} else {
-		cmd = exec.Command(gen.img.Firecracker, args...)
-	}
+	cmd := exec.Command(m.exe, m.jailArgs(e, gen, args)...)
 	cmd.Dir = e.dir
 	cmd.Stdout = logf
 	cmd.Stderr = logf
-	// orchestrator再起動後もVM継続
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// orchestrator再起動後もVM継続, bind mountはVM専用namespace内
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Unshareflags: syscall.CLONE_NEWNS}
 	err = cmd.Start()
 	logf.Close()
 	if err != nil {
 		return fmt.Errorf("start firecracker: %w", err)
 	}
-	// exec前のcommはip, 終了判定はWaitで実施
+	// exec完了前のcommはorchestrator, 終了判定はWaitで実施
 	exited := make(chan struct{})
 	go func() {
 		cmd.Wait()
@@ -928,12 +955,23 @@ func (m *Manager) snapshotTo(ctx context.Context, e *vmEntry, sdir string) error
 	if err := setNoCOW(sdir); err != nil {
 		return err
 	}
+	// chroot内へ書出し後にreflink, サブボリューム間renameはEXDEV
+	tmp := filepath.Join(e.dir, snapshotTmpDir)
+	if err := m.jailWritableDir(e, tmp); err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
 	if err := c.CreateSnapshot(ctx, firecracker.SnapshotCreateParams{
 		SnapshotType: "Full",
-		SnapshotPath: filepath.Join(sdir, vmStateFile),
-		MemFilePath:  filepath.Join(sdir, memoryFile),
+		SnapshotPath: filepath.Join(snapshotTmpDir, vmStateFile),
+		MemFilePath:  filepath.Join(snapshotTmpDir, memoryFile),
 	}); err != nil {
 		return err
+	}
+	for _, f := range []string{vmStateFile, memoryFile} {
+		if err := reflink(filepath.Join(tmp, f), filepath.Join(sdir, f)); err != nil {
+			return err
+		}
 	}
 	gen, err := m.genOf(e.vm.Image)
 	if err != nil {

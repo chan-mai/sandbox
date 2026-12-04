@@ -12,6 +12,7 @@ type Image struct {
 	Firecracker   string          `json:"firecracker"`
 	Args          []string        `json:"args"`
 	KernelVersion string          `json:"kernelVersion"`
+	JailPaths     []string        `json:"jailPaths"`
 	Config        json.RawMessage `json:"config"`
 	Volumes       []Volume        `json:"volumes"`
 	Network       *ImageNetwork   `json:"network"`

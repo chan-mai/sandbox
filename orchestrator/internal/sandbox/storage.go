@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -106,7 +107,12 @@ func processAlive(pid int, dir string) bool {
 	if err != nil || string(bytes.TrimSpace(comm)) != "firecracker" {
 		return false
 	}
-	// PID再利用時の誤判定防止
+	// PID再利用時の誤判定防止, jailerは--id付与
+	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err == nil && bytes.Contains(cmdline, []byte("\x00--id\x00"+filepath.Base(dir)+"\x00")) {
+		return true
+	}
+	// jailer導入前に起動したVM
 	cwd, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/cwd")
 	return err == nil && cwd == dir
 }

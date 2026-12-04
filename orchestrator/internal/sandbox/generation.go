@@ -250,6 +250,9 @@ func (m *Manager) genOf(info ImageInfo) (*generation, error) {
 	if gen.info.Arch != hostArch() {
 		return nil, fmt.Errorf("image generation %s is for %s, host is %s: %w", info.ID, gen.info.Arch, hostArch(), ErrConflict)
 	}
+	if len(gen.img.JailPaths) == 0 {
+		return nil, fmt.Errorf("image generation %s has no jailPaths, rebuild the image: %w", info.ID, ErrConflict)
+	}
 	if _, err := os.Stat(gen.img.Firecracker); err != nil {
 		return nil, fmt.Errorf("image generation %s: firecracker missing from nix store: %w", info.ID, ErrConflict)
 	}

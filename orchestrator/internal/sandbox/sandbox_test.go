@@ -291,7 +291,7 @@ func fakeImage(t *testing.T, dir, version string) string {
 		t.Fatal(err)
 	}
 	p := filepath.Join(dir, "image-"+version+".json")
-	img := `{"firecracker": "` + fc + `", "kernelVersion": "6.18.66", "config": {"machine-config": {"cpu_template": "V1N1"}}, "volumes": []}`
+	img := `{"firecracker": "` + fc + `", "kernelVersion": "6.18.66", "jailPaths": ["/nix/store/aaaa-firecracker"], "config": {"machine-config": {"cpu_template": "V1N1"}}, "volumes": []}`
 	if err := os.WriteFile(p, []byte(img), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -378,5 +378,29 @@ func TestCPUTemplate(t *testing.T) {
 		if got := cpuTemplate(json.RawMessage(cfg)); got != want {
 			t.Errorf("%s: %q, want %q", cfg, got, want)
 		}
+	}
+}
+
+func TestJailUIDAndArgs(t *testing.T) {
+	m := newGenManager(t)
+	m.opts.JailUIDBase = 900000
+	a := &vmEntry{vm: VM{ID: "vm-0000000a", UID: 900000}}
+	b := &vmEntry{vm: VM{ID: "vm-0000000b"}, dir: "/var/lib/sandbox/vms/vm-0000000b"}
+	m.vms[a.vm.ID], m.vms[b.vm.ID] = a, b
+	if err := m.allocUID(b); err != nil || b.vm.UID != 900001 {
+		t.Fatalf("uid = %d, %v", b.vm.UID, err)
+	}
+	gen := &generation{img: &Image{
+		Firecracker: "/nix/store/aaaa-firecracker/bin/firecracker",
+		JailPaths:   []string{"/nix/store/aaaa-firecracker", "/nix/store/bbbb-glibc"},
+		Network:     &ImageNetwork{Tap: "sbx-tap0", HostAddress: "172.16.0.1/30"},
+	}}
+	got := strings.Join(m.jailArgs(b, gen, []string{"--api-sock", "api.sock"}), " ")
+	want := JailExecCommand + " -src /var/lib/sandbox/vms/vm-0000000b -root " + m.root + "/jail/firecracker/vm-0000000b/root" +
+		" -bind /nix/store/aaaa-firecracker -bind /nix/store/bbbb-glibc -- /nix/store/aaaa-firecracker/bin/jailer" +
+		" --id vm-0000000b --exec-file /nix/store/aaaa-firecracker/bin/firecracker --uid 900001 --gid 900001" +
+		" --chroot-base-dir " + m.root + "/jail --cgroup-version 2 --netns /run/netns/sbx-0000000b -- --api-sock api.sock"
+	if got != want {
+		t.Errorf("args\n got %s\nwant %s", got, want)
 	}
 }

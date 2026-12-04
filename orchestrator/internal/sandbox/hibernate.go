@@ -47,15 +47,14 @@ func (m *Manager) hibernate(ctx context.Context, e *vmEntry) error {
 		}
 	}
 	tmp := e.hibernatePath() + ".tmp"
-	err = os.RemoveAll(tmp)
+	err = m.jailWritableDir(e, tmp)
 	if err == nil {
-		err = os.Mkdir(tmp, 0o755)
-	}
-	if err == nil {
+		// chroot内の相対パス
+		rel := filepath.Base(tmp)
 		err = c.CreateSnapshot(ctx, firecracker.SnapshotCreateParams{
 			SnapshotType: "Full",
-			SnapshotPath: filepath.Join(tmp, vmStateFile),
-			MemFilePath:  filepath.Join(tmp, memoryFile),
+			SnapshotPath: filepath.Join(rel, vmStateFile),
+			MemFilePath:  filepath.Join(rel, memoryFile),
 		})
 	}
 	if err != nil {
