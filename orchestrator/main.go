@@ -14,9 +14,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/chan-mai/sandbox-image/orchestrator/internal/api"
-	"github.com/chan-mai/sandbox-image/orchestrator/internal/sandbox"
-	"github.com/chan-mai/sandbox-image/orchestrator/internal/uffd"
+	"github.com/chan-mai/sandbox/orchestrator/internal/api"
+	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
+	"github.com/chan-mai/sandbox/orchestrator/internal/uffd"
 )
 
 func main() {

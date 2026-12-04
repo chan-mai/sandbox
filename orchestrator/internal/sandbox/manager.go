@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/chan-mai/sandbox-image/orchestrator/internal/firecracker"
+	"github.com/chan-mai/sandbox/orchestrator/internal/firecracker"
 )
 
 var (

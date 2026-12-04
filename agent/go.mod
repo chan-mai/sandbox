@@ -1,4 +1,4 @@
-module github.com/chan-mai/sandbox-image/agent
+module github.com/chan-mai/sandbox/agent
 
 go 1.27
 

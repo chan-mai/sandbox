@@ -1,3 +1,3 @@
-module github.com/chan-mai/sandbox-image/orchestrator
+module github.com/chan-mai/sandbox/orchestrator
 
 go 1.27

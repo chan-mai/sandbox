@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chan-mai/sandbox-image/orchestrator/internal/sandbox"
+	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
 )
 
 type accessResponse struct {

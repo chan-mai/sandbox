@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/chan-mai/sandbox-image/orchestrator/internal/firecracker"
+	"github.com/chan-mai/sandbox/orchestrator/internal/firecracker"
 )
 
 // Gateway経由の起動完了待ち上限
