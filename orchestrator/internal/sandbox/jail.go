@@ -81,7 +81,11 @@ func clearJailArtifacts(dir string) error {
 }
 
 // ヘルパー, jailer, firecrackerの順にexec, PID不変
-func (m *Manager) jailArgs(e *vmEntry, gen *generation, fcArgs []string) []string {
+func (m *Manager) jailArgs(e *vmEntry, gen *generation, fcArgs []string) ([]string, error) {
+	cg, err := m.cgroupArgs(e)
+	if err != nil {
+		return nil, err
+	}
 	args := []string{JailExecCommand, "-src", e.dir, "-root", m.jailRoot(e.vm.ID)}
 	for _, p := range gen.img.JailPaths {
 		args = append(args, "-bind", p)
@@ -95,10 +99,11 @@ func (m *Manager) jailArgs(e *vmEntry, gen *generation, fcArgs []string) []strin
 		"--chroot-base-dir", m.jailBase(),
 		"--cgroup-version", "2",
 	)
+	args = append(args, cg...)
 	if gen.img.Network != nil {
 		args = append(args, "--netns", filepath.Join("/run/netns", netnsName(e.vm.ID)))
 	}
-	return append(append(args, "--"), fcArgs...)
+	return append(append(args, "--"), fcArgs...), nil
 }
 
 type stringList []string

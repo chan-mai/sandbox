@@ -120,6 +120,8 @@ type Options struct {
 	JailUIDBase int
 	// イメージ既定値以外に作成を許可するvCPU数, メモリ量
 	Shapes []Shape
+	// /sys/fs/cgroup直下の親cgroup名, 空で資源制限無効
+	CgroupParent string
 }
 
 type Manager struct {
@@ -209,6 +211,9 @@ func NewManager(imagePath string, root string, log *slog.Logger, opts Options) (
 	if err := m.loadGenerations(imagePath); err != nil {
 		return nil, err
 	}
+	if err := m.setupCgroupParent(); err != nil {
+		return nil, fmt.Errorf("setup cgroup: %w", err)
+	}
 	if m.img.Network != nil {
 		if err := setupHostNetwork(); err != nil {
 			return nil, fmt.Errorf("setup host network: %w", err)
@@ -218,6 +223,7 @@ func NewManager(imagePath string, root string, log *slog.Logger, opts Options) (
 		return nil, err
 	}
 	m.pruneImages()
+	m.pruneCgroups()
 	if err := m.initBase(); err != nil {
 		return nil, err
 	}
@@ -531,6 +537,7 @@ func (m *Manager) discard(e *vmEntry) {
 	e.mu.Lock()
 	m.kill(e)
 	m.teardownNetwork(e)
+	m.removeCgroup(e.vm.ID)
 	e.mu.Unlock()
 	if err := os.RemoveAll(filepath.Dir(m.jailRoot(e.vm.ID))); err != nil {
 		m.log.Error("delete jail directory", "vm", e.vm.ID, "err", err)
@@ -660,7 +667,13 @@ func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(m.exe, m.jailArgs(e, gen, args)...)
+	jargs, err := m.jailArgs(e, gen, args)
+	if err != nil {
+		logf.Close()
+		return err
+	}
+	m.removeCgroup(e.vm.ID)
+	cmd := exec.Command(m.exe, jargs...)
 	cmd.Dir = e.dir
 	cmd.Stdout = logf
 	cmd.Stderr = logf

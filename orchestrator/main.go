@@ -44,6 +44,7 @@ func main() {
 	jailUIDBase := flag.Int("jail-uid-base", 900000, "first uid/gid assigned to jailed firecracker processes, one per VM")
 	shapes := flag.String("shapes", "", "comma separated <vcpus>x<memory_mib> allowed for new VMs besides the image default, e.g. 2x4096,4x8192")
 	previewDomain := flag.String("preview-domain", "localhost", "domain for port previews served at p<port>-<vm-id>.<domain>, empty disables")
+	cgroupParent := flag.String("cgroup-parent", "sandbox", "cgroup v2 parent under /sys/fs/cgroup for per-VM cpu, memory and pids limits, empty disables")
 	idleHibernate := flag.Duration("idle-hibernate", 30*time.Minute, "hibernate running VMs that show no guest activity for this long, 0 disables")
 	flag.Parse()
 
@@ -55,7 +56,7 @@ func main() {
 		log.Error("invalid -shapes", "err", err)
 		os.Exit(2)
 	}
-	opts := sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate, GCRootDir: *gcRootDir, JailUIDBase: *jailUIDBase, Shapes: shapeList}
+	opts := sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate, GCRootDir: *gcRootDir, JailUIDBase: *jailUIDBase, Shapes: shapeList, CgroupParent: *cgroupParent}
 	if err := run(log, *imagePath, *stateDir, *listen, *tokenFile, *previewDomain, opts); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)

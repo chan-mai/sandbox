@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -397,7 +398,11 @@ func TestJailUIDAndArgs(t *testing.T) {
 		JailPaths:   []string{"/nix/store/aaaa-firecracker", "/nix/store/bbbb-glibc"},
 		Network:     &ImageNetwork{Tap: "sbx-tap0", HostAddress: "172.16.0.1/30"},
 	}}
-	got := strings.Join(m.jailArgs(b, gen, []string{"--api-sock", "api.sock"}), " ")
+	args, err := m.jailArgs(b, gen, []string{"--api-sock", "api.sock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(args, " ")
 	want := JailExecCommand + " -src /var/lib/sandbox/vms/vm-0000000b -root " + m.root + "/jail/firecracker/vm-0000000b/root" +
 		" -bind /nix/store/aaaa-firecracker -bind /nix/store/bbbb-glibc -- /nix/store/aaaa-firecracker/bin/jailer" +
 		" --id vm-0000000b --exec-file /nix/store/aaaa-firecracker/bin/firecracker --uid 900001 --gid 900001" +
@@ -519,5 +524,31 @@ func TestIdleTimeoutOf(t *testing.T) {
 	neg, big := -1, 8*24*3600
 	if validateIdleTimeout(&neg) == nil || validateIdleTimeout(&big) == nil || validateIdleTimeout(&five) != nil || validateIdleTimeout(nil) != nil {
 		t.Error("idle timeout validation")
+	}
+}
+
+func TestCgroupArgs(t *testing.T) {
+	m := newGenManager(t)
+	m.opts.CgroupParent = "sandbox"
+	for _, huge := range []string{"2M", "None"} {
+		high, max := (2048+512)<<20, (2048+1536)<<20
+		e := &vmEntry{vm: VM{ID: "vm-0000000e", Shape: Shape{VCPUs: 2, MemoryMiB: 2048}}, dir: t.TempDir()}
+		cfg := `{"machine-config": {"vcpu_count": 2, "mem_size_mib": 2048, "huge_pages": "` + huge + `"}}`
+		if err := os.WriteFile(filepath.Join(e.dir, configFile), []byte(cfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		args, err := m.cgroupArgs(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "--parent-cgroup sandbox --cgroup cpu.max=200000 100000 --cgroup memory.high=" + strconv.Itoa(high) +
+			" --cgroup memory.max=" + strconv.Itoa(max) + " --cgroup pids.max=128"
+		if got := strings.Join(args, " "); got != want {
+			t.Errorf("huge_pages %s:\n got %s\nwant %s", huge, got, want)
+		}
+	}
+	m.opts.CgroupParent = ""
+	if args, err := m.cgroupArgs(&vmEntry{}); err != nil || args != nil {
+		t.Errorf("disabled: %v, %v", args, err)
 	}
 }
