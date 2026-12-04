@@ -244,14 +244,12 @@ func (m *Manager) load() error {
 		}
 		e := &vmEntry{vm: vm, dir: dir}
 		m.vms[vm.ID] = e
-		os.RemoveAll(e.hibernatePath() + ".tmp")
+		if err := m.recoverHibernation(e); err != nil {
+			return err
+		}
 		if processAlive(vm.PID, dir) {
 			if err := m.reserveHugePages(e, false); err != nil {
 				m.log.Warn("read hugepage usage", "vm", vm.ID, "err", err)
-			}
-			// 復帰後, 休止イメージ削除前の終了時
-			if err := os.RemoveAll(e.hibernatePath()); err != nil {
-				return err
 			}
 		}
 	}

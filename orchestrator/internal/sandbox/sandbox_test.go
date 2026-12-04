@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -402,5 +403,68 @@ func TestJailUIDAndArgs(t *testing.T) {
 		" --chroot-base-dir " + m.root + "/jail --cgroup-version 2 --netns /run/netns/sbx-0000000b -- --api-sock api.sock"
 	if got != want {
 		t.Errorf("args\n got %s\nwant %s", got, want)
+	}
+}
+
+func mkHibernation(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, vmStateFile), []byte("state"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecoverHibernationWithoutProcess(t *testing.T) {
+	m := newGenManager(t)
+	e := &vmEntry{vm: VM{ID: "vm-0000000c"}, dir: t.TempDir()}
+	base := e.hibernatePath()
+	mkHibernation(t, base+tmpSuffix)
+	mkHibernation(t, base+resumingSuffix)
+	mkHibernation(t, base+pendingSuffix)
+	if err := m.recoverHibernation(e); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{base + tmpSuffix, base + resumingSuffix, base + pendingSuffix} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s kept", filepath.Base(p))
+		}
+	}
+	if !e.hibernated() {
+		t.Error("pending hibernation not completed")
+	}
+}
+
+func fakeFirecracker(t *testing.T, dir, state string) {
+	t.Helper()
+	ln, err := net.Listen("unix", filepath.Join(dir, apiSocket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"id": "x", "state": %q}`, state)
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+}
+
+func TestAbortWake(t *testing.T) {
+	for state, keep := range map[string]bool{"Paused": true, "Running": false} {
+		t.Run(state, func(t *testing.T) {
+			m := newGenManager(t)
+			m.hugeUsed = map[string]int{}
+			e := &vmEntry{vm: VM{ID: "vm-0000000d"}, dir: t.TempDir()}
+			fakeFirecracker(t, e.dir, state)
+			resuming := e.hibernatePath() + resumingSuffix
+			mkHibernation(t, resuming)
+			m.abortWake(e, resuming)
+			if e.hibernated() != keep {
+				t.Errorf("hibernated = %v, want %v", e.hibernated(), keep)
+			}
+			if _, err := os.Stat(resuming); !os.IsNotExist(err) {
+				t.Error("resuming directory kept")
+			}
+		})
 	}
 }
