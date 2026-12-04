@@ -88,6 +88,68 @@ func TestVMConfigHugePages(t *testing.T) {
 	}
 }
 
+func TestVMConfigKeepsNetworkWithImageNetwork(t *testing.T) {
+	img, err := LoadImage(writeImage(t, `{
+		"firecracker": "/fc",
+		"config": {"machine-config": {}, "network-interfaces": [{"iface_id": "eth0", "host_dev_name": "sbx-tap0"}]},
+		"volumes": [],
+		"network": {"tap": "sbx-tap0", "hostAddress": "172.16.0.1/30"}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := img.vmConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg["network-interfaces"]; !ok {
+		t.Error("network-interfaces should be kept when the image defines a network")
+	}
+}
+
+func TestLoadImageRejectsInvalidNetwork(t *testing.T) {
+	for _, nw := range []string{
+		`{"tap": "", "hostAddress": "172.16.0.1/30"}`,
+		`{"tap": "a-very-long-tap-name", "hostAddress": "172.16.0.1/30"}`,
+		`{"tap": "sbx-tap0", "hostAddress": "172.16.0.1"}`,
+	} {
+		p := writeImage(t, `{"firecracker": "/fc", "config": {}, "volumes": [], "network": `+nw+`}`)
+		if _, err := LoadImage(p); err == nil {
+			t.Errorf("network %s: expected error", nw)
+		}
+	}
+}
+
+func TestLinkAddrsAndInterfaceNames(t *testing.T) {
+	cases := []struct {
+		index      int
+		host, peer string
+	}{
+		{1, "10.200.0.5", "10.200.0.6"},
+		{64, "10.200.1.1", "10.200.1.2"},
+		{maxNetIndex, "10.200.255.253", "10.200.255.254"},
+	}
+	for _, c := range cases {
+		host, peer := linkAddrs(c.index)
+		if host.String() != c.host || peer.String() != c.peer {
+			t.Errorf("linkAddrs(%d) = %s, %s, want %s, %s", c.index, host, peer, c.host, c.peer)
+		}
+		if !linkNet.Contains(host) || !linkNet.Contains(peer) {
+			t.Errorf("linkAddrs(%d) outside %s", c.index, linkNet)
+		}
+	}
+	id := newID("vm")
+	for _, name := range []string{netnsName(id), hostVethName(id)} {
+		if len(name) > 15 {
+			t.Errorf("interface name %q exceeds IFNAMSIZ", name)
+		}
+	}
+}
+
 func TestLoadImageRejectsVolumePathOutsideVMDir(t *testing.T) {
 	for _, name := range []string{"../x.img", "a/b.img", "..", ""} {
 		p := writeImage(t, fmt.Sprintf(`{"firecracker": "/fc", "config": {}, "volumes": [{"image": %q, "size": 1}]}`, name))

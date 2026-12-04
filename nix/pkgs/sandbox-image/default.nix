@@ -3,6 +3,7 @@
   jq,
   runner,
   volumes,
+  network,
 }:
 # orchestrator用イメージ定義
 runCommand "sandbox-image"
@@ -19,7 +20,11 @@ runCommand "sandbox-image"
           ;
       }) volumes
     );
-    passAsFile = [ "volumes" ];
+    network = builtins.toJSON network;
+    passAsFile = [
+      "volumes"
+      "network"
+    ];
   }
   ''
     run=${runner}/bin/microvm-run
@@ -39,6 +44,7 @@ runCommand "sandbox-image"
       --argjson args "$args" \
       --slurpfile config "$config" \
       --slurpfile volumes "$volumesPath" \
-      '{firecracker: $firecracker, args: $args, config: $config[0], volumes: $volumes[0]}' \
+      --slurpfile network "$networkPath" \
+      '{firecracker: $firecracker, args: $args, config: $config[0], volumes: $volumes[0], network: $network[0]}' \
       > $out/image.json
   ''

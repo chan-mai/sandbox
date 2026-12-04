@@ -60,6 +60,7 @@ type VM struct {
 	CreatedAt  time.Time `json:"created_at"`
 	SnapshotID string    `json:"snapshot_id,omitempty"`
 	PID        int       `json:"pid,omitempty"`
+	NetIndex   int       `json:"net_index,omitempty"`
 }
 
 type VMStatus struct {
@@ -141,6 +142,11 @@ func NewManager(img *Image, root string, log *slog.Logger, opts Options) (*Manag
 	}
 	if err := setNoCOW(m.snapsDir()); err != nil {
 		return nil, err
+	}
+	if img.Network != nil {
+		if err := setupHostNetwork(); err != nil {
+			return nil, fmt.Errorf("setup host network: %w", err)
+		}
 	}
 	if err := m.load(); err != nil {
 		return nil, err
@@ -227,6 +233,9 @@ func (m *Manager) Create(ctx context.Context) (VMStatus, error) {
 		e.mu.Lock()
 		err = m.reserveHugePages(e, true)
 		if err == nil {
+			err = m.setupNetwork(e)
+		}
+		if err == nil {
 			err = m.launch(ctx, e, true)
 		}
 		e.mu.Unlock()
@@ -268,6 +277,9 @@ func (m *Manager) Restore(ctx context.Context, snapID string) (VMStatus, error) 
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if err := m.reserveHugePages(e, true); err != nil {
+			return err
+		}
+		if err := m.setupNetwork(e); err != nil {
 			return err
 		}
 		handler, err := m.startUffdHandler(e, filepath.Join(sdir, memoryFile))
@@ -324,6 +336,7 @@ func (m *Manager) newVMDir(snapID string) (*vmEntry, error) {
 func (m *Manager) discard(e *vmEntry) {
 	e.mu.Lock()
 	m.kill(e)
+	m.teardownNetwork(e)
 	e.mu.Unlock()
 	if err := deleteSubvolume(e.dir); err != nil {
 		m.log.Error("delete vm directory", "dir", e.dir, "err", err)
@@ -424,7 +437,12 @@ func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(m.img.Firecracker, args...)
+	var cmd *exec.Cmd
+	if m.img.Network != nil {
+		cmd = exec.Command("ip", append([]string{"netns", "exec", netnsName(e.vm.ID), m.img.Firecracker}, args...)...)
+	} else {
+		cmd = exec.Command(m.img.Firecracker, args...)
+	}
 	cmd.Dir = e.dir
 	cmd.Stdout = logf
 	cmd.Stderr = logf
@@ -435,7 +453,12 @@ func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error
 	if err != nil {
 		return fmt.Errorf("start firecracker: %w", err)
 	}
-	go cmd.Wait()
+	// exec前のcommはip, 終了判定はWaitで実施
+	exited := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		close(exited)
+	}()
 
 	e.vm.PID = cmd.Process.Pid
 	if err := writeJSON(filepath.Join(e.dir, vmFile), e.vm); err != nil {
@@ -449,10 +472,9 @@ func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error
 		if _, err := c.Info(wctx); err == nil {
 			return nil
 		}
-		if !processAlive(e.vm.PID, e.dir) {
-			return fmt.Errorf("firecracker exited during startup, see %s", filepath.Join(e.dir, consoleLog))
-		}
 		select {
+		case <-exited:
+			return fmt.Errorf("firecracker exited during startup, see %s", filepath.Join(e.dir, consoleLog))
 		case <-wctx.Done():
 			return fmt.Errorf("firecracker api not ready: %w", wctx.Err())
 		case <-time.After(50 * time.Millisecond):
@@ -576,6 +598,10 @@ func (m *Manager) Start(ctx context.Context, id string) (VMStatus, error) {
 		return VMStatus{}, fmt.Errorf("vm %s is already running: %w", id, ErrConflict)
 	}
 	if err := m.reserveHugePages(e, true); err != nil {
+		return VMStatus{}, err
+	}
+	if err := m.setupNetwork(e); err != nil {
+		m.releaseHugePages(e.vm.ID)
 		return VMStatus{}, err
 	}
 	if err := m.launch(ctx, e, true); err != nil {

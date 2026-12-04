@@ -4,6 +4,9 @@
   makeWrapper,
   btrfs-progs,
   e2fsprogs,
+  iproute2,
+  nftables,
+  procps,
   image ? null,
 }:
 buildGoModule {
@@ -25,6 +28,9 @@ buildGoModule {
         lib.makeBinPath [
           btrfs-progs
           e2fsprogs
+          iproute2
+          nftables
+          procps
         ]
       } ${lib.optionalString (image != null) "--add-flags -image=${image}/image.json"}
   '';

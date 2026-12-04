@@ -38,10 +38,14 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          inherit (self.nixosConfigurations."sandbox-${system}".config) microvm;
+          inherit (self.nixosConfigurations."sandbox-${system}".config) microvm sandbox;
           image = pkgs.callPackage ./nix/pkgs/sandbox-image {
             runner = microvm.declaredRunner;
             inherit (microvm) volumes;
+            network = {
+              tap = (lib.head microvm.interfaces).id;
+              hostAddress = "${sandbox.network.hostAddress}/${toString sandbox.network.prefixLength}";
+            };
           };
         in
         {

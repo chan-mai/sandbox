@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 )
 
@@ -12,6 +13,7 @@ type Image struct {
 	Args        []string        `json:"args"`
 	Config      json.RawMessage `json:"config"`
 	Volumes     []Volume        `json:"volumes"`
+	Network     *ImageNetwork   `json:"network"`
 }
 
 type Volume struct {
@@ -34,6 +36,14 @@ func LoadImage(path string) (*Image, error) {
 	if img.Firecracker == "" || len(img.Config) == 0 {
 		return nil, errors.New("image: firecracker and config are required")
 	}
+	if n := img.Network; n != nil {
+		if n.Tap == "" || len(n.Tap) > 15 {
+			return nil, fmt.Errorf("image: invalid tap name %q", n.Tap)
+		}
+		if _, err := netip.ParsePrefix(n.HostAddress); err != nil {
+			return nil, fmt.Errorf("image: invalid network host address: %w", err)
+		}
+	}
 	for _, v := range img.Volumes {
 		if !isPlainFileName(v.Image) {
 			return nil, fmt.Errorf("image: volume path must be a plain file name: %q", v.Image)
@@ -42,13 +52,15 @@ func LoadImage(path string) (*Image, error) {
 	return &img, nil
 }
 
-// NIC除外, TAP割り当て未実装
 func (img *Image) vmConfig(hugePages string) ([]byte, error) {
 	var cfg map[string]any
 	if err := json.Unmarshal(img.Config, &cfg); err != nil {
 		return nil, fmt.Errorf("parse firecracker config: %w", err)
 	}
-	delete(cfg, "network-interfaces")
+	// ネットワーク定義なし時のTAP不在による起動失敗回避
+	if img.Network == nil {
+		delete(cfg, "network-interfaces")
+	}
 	if hugePages != "" {
 		mc, ok := cfg["machine-config"].(map[string]any)
 		if !ok {
