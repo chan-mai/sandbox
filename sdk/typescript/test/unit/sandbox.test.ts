@@ -63,6 +63,12 @@ beforeEach(async () => {
     if (path === "/v1/vms/vm-0123abcd/ports/3000/access") {
       return json(201, { url: "http://p3000-vm-0123abcd.localhost/?access_token=t", token: "t", expires_at: "2026-12-05T01:00:00Z" });
     }
+    if (path === "/v1/snapshots" && req.method === "GET") return json(200, [{ id: "snap-0000000a" }]);
+    if (path === "/v1/snapshots/snap-0000000a" && req.method === "GET") return json(200, { id: "snap-0000000a" });
+    if (path === "/v1/snapshots/snap-0000000a" && req.method === "DELETE") {
+      res.writeHead(204).end();
+      return;
+    }
     if (path === "/v1/vms/vm-0123abcd") {
       res.writeHead(204).end();
       return;
@@ -124,6 +130,19 @@ describe("Sandbox", () => {
     await expect(sb.snapshot()).rejects.toBeInstanceOf(SandboxError);
     await sb.delete();
     expect(requests.at(-1)!.method).toBe("DELETE");
+  });
+
+  it("スナップショットの一覧取得, 取得, 削除", async () => {
+    const c = client();
+    expect((await Sandbox.listSnapshots({ client: c })).map((s) => s.id)).toEqual(["snap-0000000a"]);
+    expect((await Sandbox.getSnapshot("snap-0000000a", { client: c })).id).toBe("snap-0000000a");
+    await Sandbox.deleteSnapshot("snap-0000000a", { client: c });
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      "GET /v1/snapshots",
+      "GET /v1/snapshots/snap-0000000a",
+      "DELETE /v1/snapshots/snap-0000000a",
+    ]);
+    await expect(Sandbox.getSnapshot("snap-missing", { client: c })).rejects.toMatchObject({ status: 400 });
   });
 
   it("API URL未指定時に例外", () => {

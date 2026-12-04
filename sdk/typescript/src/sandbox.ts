@@ -99,6 +99,18 @@ export class Sandbox {
     return infos.map((info) => new Sandbox(client, info));
   }
 
+  static async listSnapshots(opts: SandboxOptions = {}): Promise<SnapshotInfo[]> {
+    return clientOf(opts).api<SnapshotInfo[]>("GET", "/v1/snapshots");
+  }
+
+  static async getSnapshot(snapshotId: string, opts: SandboxOptions = {}): Promise<SnapshotInfo> {
+    return clientOf(opts).api<SnapshotInfo>("GET", `/v1/snapshots/${encodeURIComponent(snapshotId)}`);
+  }
+
+  static async deleteSnapshot(snapshotId: string, opts: SandboxOptions = {}): Promise<void> {
+    await clientOf(opts).api<void>("DELETE", `/v1/snapshots/${encodeURIComponent(snapshotId)}`);
+  }
+
   async refresh(): Promise<SandboxInfo> {
     this.info = await this.client.api<SandboxInfo>("GET", this.path());
     return this.info;

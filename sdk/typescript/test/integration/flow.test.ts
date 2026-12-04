@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { Client, Sandbox, type SnapshotInfo } from "../../src/index.js";
+import { Client, Sandbox, SandboxError, type SnapshotInfo } from "../../src/index.js";
 
 // 要SANDBOX_API_URL, SANDBOX_API_TOKEN, -shapes 2x2048
 const client = new Client();
@@ -7,7 +7,10 @@ const cleanup: Array<() => Promise<unknown>> = [];
 
 afterAll(async () => {
   for (const fn of cleanup.reverse()) {
-    await fn().catch((err: unknown) => console.error("cleanup failed", err));
+    // テスト内で削除済みの404は対象外
+    await fn().catch((err: unknown) => {
+      if (!(err instanceof SandboxError && err.status === 404)) console.error("cleanup failed", err);
+    });
   }
 });
 
@@ -89,7 +92,7 @@ describe("サンドボックスの一連の操作", { timeout: 180_000 }, () => 
 
   it("スナップショット作成, 休止後のexecで自動復帰", async () => {
     snapshot = await sandbox.snapshot();
-    cleanup.push(() => client.api("DELETE", `/v1/snapshots/${snapshot.id}`));
+    cleanup.push(() => Sandbox.deleteSnapshot(snapshot.id, { client }));
     expect(snapshot.shape).toEqual({ vcpus: 2, memory_mib: 2048 });
     expect((await sandbox.hibernate()).state).toBe("hibernated");
     expect((await sandbox.exec("cat /root/sdk/hello.txt")).stdout).toBe("hello from sdk\n");
@@ -106,5 +109,12 @@ describe("サンドボックスの一連の操作", { timeout: 180_000 }, () => 
     expect(fork.info.idle_timeout).toBe(0);
     expect(await fork.files.readText("/root/sdk/hello.txt")).toBe("hello from sdk\n");
     expect(await sandbox.files.readText("/root/sdk/hello.txt")).toBe("changed after snapshot\n");
+  });
+
+  it("スナップショットの一覧取得, 取得, 削除", async () => {
+    expect((await Sandbox.listSnapshots({ client })).map((s) => s.id)).toContain(snapshot.id);
+    expect((await Sandbox.getSnapshot(snapshot.id, { client })).vm_id).toBe(sandbox.id);
+    await Sandbox.deleteSnapshot(snapshot.id, { client });
+    await expect(Sandbox.getSnapshot(snapshot.id, { client })).rejects.toMatchObject({ status: 404 });
   });
 });
