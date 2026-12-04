@@ -33,12 +33,13 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:7070", "HTTP API listen address")
 	tokenFile := flag.String("token-file", "", "file holding the API bearer token, generated if missing (default: <state-dir>/api-token)")
 	hugePages := flag.String("huge-pages", "2M", "machine-config huge_pages for new VMs: None, Transparent, 2M or empty for the value in image.json")
+	base := flag.Bool("base", true, "create new VMs by restoring a base snapshot built in the background at startup")
 	flag.Parse()
 
 	if *tokenFile == "" {
 		*tokenFile = filepath.Join(*stateDir, "api-token")
 	}
-	if err := run(log, *imagePath, *stateDir, *listen, *tokenFile, sandbox.Options{HugePages: *hugePages}); err != nil {
+	if err := run(log, *imagePath, *stateDir, *listen, *tokenFile, sandbox.Options{HugePages: *hugePages, Base: *base}); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}

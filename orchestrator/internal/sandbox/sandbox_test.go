@@ -228,3 +228,29 @@ func TestProbeHTTP(t *testing.T) {
 		t.Error("expected not ready for missing socket")
 	}
 }
+
+func TestBaseKeyChangesWithImageAndHugePages(t *testing.T) {
+	img, err := LoadImage(writeImage(t, `{"firecracker": "/fc", "config": {"machine-config": {}}, "volumes": []}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := func(img *Image, hugePages string) string {
+		k, err := (&Manager{img: img, opts: Options{HugePages: hugePages}}).baseKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	k := key(img, "2M")
+	if k != key(img, "2M") {
+		t.Error("key is not stable")
+	}
+	if k == key(img, "None") {
+		t.Error("key ignores huge pages")
+	}
+	other := *img
+	other.Firecracker = "/other/fc"
+	if k == key(&other, "2M") {
+		t.Error("key ignores image")
+	}
+}

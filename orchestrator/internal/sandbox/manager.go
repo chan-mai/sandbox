@@ -60,6 +60,8 @@ type VM struct {
 	SnapshotID string    `json:"snapshot_id,omitempty"`
 	PID        int       `json:"pid,omitempty"`
 	NetIndex   int       `json:"net_index,omitempty"`
+	// ベーススナップショット作成用, API非公開
+	BaseBuilder bool `json:"base_builder,omitempty"`
 }
 
 type VMStatus struct {
@@ -84,6 +86,8 @@ type vmEntry struct {
 type Options struct {
 	// 新規VMのmachine-config.huge_pages, 空はimage.jsonの値
 	HugePages string
+	// 新規VMをベーススナップショットから復帰
+	Base bool
 }
 
 type Manager struct {
@@ -99,12 +103,17 @@ type Manager struct {
 
 	snapMu sync.RWMutex
 	snaps  map[string]*Snapshot
+
+	baseMu       sync.Mutex
+	base         string
+	baseBuilding bool
 }
 
 // ゲストのvsockポート
 const (
 	CDPPort     = 9222
 	DesktopPort = 8080
+	ClockPort   = 10000
 )
 
 var idPattern = regexp.MustCompile(`^(vm|snap)-[0-9a-f]{8}$`)
@@ -156,6 +165,10 @@ func NewManager(img *Image, root string, log *slog.Logger, opts Options) (*Manag
 	if err := m.load(); err != nil {
 		return nil, err
 	}
+	if err := m.initBase(); err != nil {
+		return nil, err
+	}
+	m.ensureBase()
 	return m, nil
 }
 
@@ -201,6 +214,12 @@ func (m *Manager) load() error {
 		m.snaps[s.ID] = &s
 	}
 	m.log.Info("state loaded", "vms", len(m.vms), "snapshots", len(m.snaps))
+	for _, e := range m.vms {
+		if e.vm.BaseBuilder {
+			m.log.Info("removing leftover base builder vm", "id", e.vm.ID)
+			m.discard(e)
+		}
+	}
 	return nil
 }
 
@@ -211,16 +230,32 @@ func (m *Manager) entry(id string) (*vmEntry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e, ok := m.vms[id]
-	if !ok {
+	if !ok || e.vm.BaseBuilder {
 		return nil, ErrNotFound
 	}
 	return e, nil
 }
 
 func (m *Manager) Create(ctx context.Context) (VMStatus, error) {
-	e, err := m.newVMDir("")
+	m.baseMu.Lock()
+	base := m.base
+	m.baseMu.Unlock()
+	if base != "" {
+		return m.restoreFrom(ctx, base, "")
+	}
+	m.ensureBase()
+	e, err := m.coldCreate(ctx, false)
 	if err != nil {
 		return VMStatus{}, err
+	}
+	m.log.Info("vm created", "id", e.vm.ID, "pid", e.vm.PID)
+	return m.status(ctx, e, false), nil
+}
+
+func (m *Manager) coldCreate(ctx context.Context, baseBuilder bool) (*vmEntry, error) {
+	e, err := m.newVMDir("", baseBuilder)
+	if err != nil {
+		return nil, err
 	}
 	err = func() error {
 		for _, v := range m.img.Volumes {
@@ -247,10 +282,9 @@ func (m *Manager) Create(ctx context.Context) (VMStatus, error) {
 	}
 	if err != nil {
 		m.discard(e)
-		return VMStatus{}, err
+		return nil, err
 	}
-	m.log.Info("vm created", "id", e.vm.ID, "pid", e.vm.PID)
-	return m.status(ctx, e, false), nil
+	return e, nil
 }
 
 func (m *Manager) Restore(ctx context.Context, snapID string) (VMStatus, error) {
@@ -262,10 +296,12 @@ func (m *Manager) Restore(ctx context.Context, snapID string) (VMStatus, error) 
 	if _, ok := m.snaps[snapID]; !ok {
 		return VMStatus{}, ErrNotFound
 	}
-	sdir := filepath.Join(m.snapsDir(), snapID)
-	start := time.Now()
+	return m.restoreFrom(ctx, filepath.Join(m.snapsDir(), snapID), snapID)
+}
 
-	e, err := m.newVMDir(snapID)
+func (m *Manager) restoreFrom(ctx context.Context, sdir, snapID string) (VMStatus, error) {
+	start := time.Now()
+	e, err := m.newVMDir(snapID, false)
 	if err != nil {
 		return VMStatus{}, err
 	}
@@ -313,17 +349,18 @@ func (m *Manager) Restore(ctx context.Context, snapID string) (VMStatus, error) 
 		m.discard(e)
 		return VMStatus{}, err
 	}
-	m.log.Info("vm restored", "id", e.vm.ID, "snapshot", snapID, "elapsed", time.Since(start))
+	m.syncGuestClock(ctx, e)
+	m.log.Info("vm restored", "id", e.vm.ID, "from", sdir, "elapsed", time.Since(start))
 	return m.status(ctx, e, false), nil
 }
 
-func (m *Manager) newVMDir(snapID string) (*vmEntry, error) {
+func (m *Manager) newVMDir(snapID string, baseBuilder bool) (*vmEntry, error) {
 	id := newID("vm")
 	dir := filepath.Join(m.vmsDir(), id)
 	if err := createSubvolume(dir); err != nil {
 		return nil, err
 	}
-	e := &vmEntry{vm: VM{ID: id, CreatedAt: time.Now().UTC(), SnapshotID: snapID}, dir: dir}
+	e := &vmEntry{vm: VM{ID: id, CreatedAt: time.Now().UTC(), SnapshotID: snapID, BaseBuilder: baseBuilder}, dir: dir}
 	if err := setNoCOW(dir); err != nil {
 		deleteSubvolume(dir)
 		return nil, err
@@ -557,7 +594,9 @@ func (m *Manager) List(ctx context.Context) []VMStatus {
 	m.mu.Lock()
 	entries := make([]*vmEntry, 0, len(m.vms))
 	for _, e := range m.vms {
-		entries = append(entries, e)
+		if !e.vm.BaseBuilder {
+			entries = append(entries, e)
+		}
 	}
 	m.mu.Unlock()
 	out := make([]VMStatus, 0, len(entries))
@@ -683,61 +722,63 @@ func (m *Manager) CreateSnapshot(ctx context.Context, id string) (Snapshot, erro
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !processAlive(e.vm.PID, e.dir) {
-		return Snapshot{}, fmt.Errorf("vm %s is stopped: %w", id, ErrConflict)
-	}
-	c := m.client(e)
-	info, err := c.Info(ctx)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	start := time.Now()
-	if info.State == firecracker.StateRunning {
-		if err := c.Pause(ctx); err != nil {
-			return Snapshot{}, err
-		}
-		defer func() {
-			if err := c.Resume(context.WithoutCancel(ctx)); err != nil {
-				m.log.Error("resume after snapshot", "id", id, "err", err)
-			}
-		}()
-	}
-
 	snap := Snapshot{ID: newID("snap"), VMID: id, CreatedAt: time.Now().UTC()}
 	sdir := filepath.Join(m.snapsDir(), snap.ID)
 	m.snapMu.Lock()
 	defer m.snapMu.Unlock()
-	err = func() error {
-		if err := os.Mkdir(sdir, 0o755); err != nil {
-			return err
-		}
-		if err := setNoCOW(sdir); err != nil {
-			return err
-		}
-		if err := c.CreateSnapshot(ctx, firecracker.SnapshotCreateParams{
-			SnapshotType: "Full",
-			SnapshotPath: filepath.Join(sdir, vmStateFile),
-			MemFilePath:  filepath.Join(sdir, memoryFile),
-		}); err != nil {
-			return err
-		}
-		for _, v := range m.img.Volumes {
-			if err := reflink(filepath.Join(e.dir, v.Image), filepath.Join(sdir, v.Image)); err != nil {
-				return err
-			}
-		}
-		if err := copyFile(filepath.Join(e.dir, configFile), filepath.Join(sdir, configFile)); err != nil {
-			return err
-		}
-		return writeJSON(filepath.Join(sdir, snapshotFile), snap)
-	}()
+	err = m.snapshotTo(ctx, e, sdir)
+	if err == nil {
+		err = writeJSON(filepath.Join(sdir, snapshotFile), snap)
+	}
 	if err != nil {
 		os.RemoveAll(sdir)
 		return Snapshot{}, err
 	}
 	m.snaps[snap.ID] = &snap
-	m.log.Info("snapshot created", "id", snap.ID, "vm", id, "paused", time.Since(start))
 	return snap, nil
+}
+
+// 呼び出し側でe.mu取得済み
+func (m *Manager) snapshotTo(ctx context.Context, e *vmEntry, sdir string) error {
+	if !processAlive(e.vm.PID, e.dir) {
+		return fmt.Errorf("vm %s is stopped: %w", e.vm.ID, ErrConflict)
+	}
+	c := m.client(e)
+	info, err := c.Info(ctx)
+	if err != nil {
+		return err
+	}
+	start := time.Now()
+	if info.State == firecracker.StateRunning {
+		if err := c.Pause(ctx); err != nil {
+			return err
+		}
+		defer func() {
+			if err := c.Resume(context.WithoutCancel(ctx)); err != nil {
+				m.log.Error("resume after snapshot", "id", e.vm.ID, "err", err)
+			}
+			m.log.Info("snapshot created", "vm", e.vm.ID, "dir", sdir, "paused", time.Since(start))
+		}()
+	}
+	if err := os.Mkdir(sdir, 0o755); err != nil {
+		return err
+	}
+	if err := setNoCOW(sdir); err != nil {
+		return err
+	}
+	if err := c.CreateSnapshot(ctx, firecracker.SnapshotCreateParams{
+		SnapshotType: "Full",
+		SnapshotPath: filepath.Join(sdir, vmStateFile),
+		MemFilePath:  filepath.Join(sdir, memoryFile),
+	}); err != nil {
+		return err
+	}
+	for _, v := range m.img.Volumes {
+		if err := reflink(filepath.Join(e.dir, v.Image), filepath.Join(sdir, v.Image)); err != nil {
+			return err
+		}
+	}
+	return copyFile(filepath.Join(e.dir, configFile), filepath.Join(sdir, configFile))
 }
 
 func (m *Manager) GetSnapshot(id string) (Snapshot, error) {

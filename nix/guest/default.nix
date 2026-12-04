@@ -7,6 +7,7 @@
     ./browser.nix
     ./selkies.nix
     ./packages.nix
+    ./clock.nix
   ];
 
   options.sandbox.desktopUser = lib.mkOption {
