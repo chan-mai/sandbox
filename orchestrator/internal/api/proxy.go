@@ -21,6 +21,7 @@ type accessResponse struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 	DesktopURL string    `json:"desktop_url"`
 	CDPURL     string    `json:"cdp_url"`
+	AgentURL   string    `json:"agent_url"`
 }
 
 func (s *Server) createAccess(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +47,8 @@ func (s *Server) createAccess(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt:  exp.UTC(),
 		DesktopURL: base + "desktop/?" + q,
 		// クライアントが末尾へパス連結, トークンはヘッダで送信
-		CDPURL: base + "cdp",
+		CDPURL:   base + "cdp",
+		AgentURL: base + "agent",
 	})
 }
 
@@ -73,7 +75,8 @@ func (s *Server) authorizeVM(r *http.Request, id string) (ok, fromQuery bool) {
 	return false, false
 }
 
-func (s *Server) proxyVM(port uint32, cdp bool) http.HandlerFunc {
+func (s *Server) proxyVM(name string, port uint32) http.HandlerFunc {
+	cdp := port == sandbox.CDPPort
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		ok, fromQuery := s.authorizeVM(r, id)
@@ -98,10 +101,7 @@ func (s *Server) proxyVM(port uint32, cdp bool) http.HandlerFunc {
 				SameSite: http.SameSiteLaxMode,
 			})
 		}
-		prefix := vmPrefix(id) + "desktop"
-		if cdp {
-			prefix = vmPrefix(id) + "cdp"
-		}
+		prefix := vmPrefix(id) + name
 		rp := &httputil.ReverseProxy{
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				out := pr.Out

@@ -54,6 +54,7 @@
           inherit image;
           orchestrator = pkgs.callPackage ./nix/pkgs/orchestrator { inherit image; };
           selkies = pkgs.callPackage ./nix/pkgs/selkies { };
+          agent = pkgs.callPackage ./nix/pkgs/sandbox-agent { };
         }
       );
 

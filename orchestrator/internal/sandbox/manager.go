@@ -114,6 +114,7 @@ const (
 	CDPPort     = 9222
 	DesktopPort = 8080
 	ClockPort   = 10000
+	AgentPort   = 10001
 )
 
 var idPattern = regexp.MustCompile(`^(vm|snap)-[0-9a-f]{8}$`)

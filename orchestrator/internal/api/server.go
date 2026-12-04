@@ -40,8 +40,9 @@ func New(m *sandbox.Manager, auth *Auth, log *slog.Logger) http.Handler {
 	root := http.NewServeMux()
 	root.Handle("/v1/", auth.requireAPI(mux))
 	// 認証はVM単位のアクセストークン
-	root.HandleFunc("/vms/{id}/desktop/", s.proxyVM(sandbox.DesktopPort, false))
-	root.HandleFunc("/vms/{id}/cdp/", s.proxyVM(sandbox.CDPPort, true))
+	root.HandleFunc("/vms/{id}/desktop/", s.proxyVM("desktop", sandbox.DesktopPort))
+	root.HandleFunc("/vms/{id}/cdp/", s.proxyVM("cdp", sandbox.CDPPort))
+	root.HandleFunc("/vms/{id}/agent/", s.proxyVM("agent", sandbox.AgentPort))
 	return s.logRequests(root)
 }
 
