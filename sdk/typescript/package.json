@@ -1,11 +1,16 @@
 {
 	"name": "@chan-mai/sandbox",
-	"version": "0.1.0",
-	"private": true,
+	"version": "0.0.0-semantic-release",
 	"description": "TypeScript SDK for the sandbox orchestrator",
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/chan-mai/sandbox.git",
+		"directory": "sdk/typescript"
+	},
 	"files": [
-		"dist"
+		"dist",
+		"src"
 	],
 	"type": "module",
 	"exports": {
@@ -14,8 +19,12 @@
 			"default": "./dist/index.js"
 		}
 	},
+	"publishConfig": {
+		"access": "public"
+	},
 	"scripts": {
 		"build": "tsc -p tsconfig.build.json",
+		"prepack": "npm run build",
 		"typecheck": "tsc --noEmit",
 		"lint": "oxlint",
 		"format": "oxfmt",
