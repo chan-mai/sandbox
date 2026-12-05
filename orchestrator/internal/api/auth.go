@@ -82,26 +82,90 @@ func (a *Auth) requireAPI(next http.Handler) http.Handler {
 	})
 }
 
-func (a *Auth) sign(vmID string, exp int64) string {
+type Scope uint8
+
+const (
+	ScopeDesktop Scope = 1 << iota
+	ScopeCDP
+	ScopeAgent
+	ScopePreview
+	scopeAll = ScopeDesktop | ScopeCDP | ScopeAgent | ScopePreview
+)
+
+var scopeNames = []struct {
+	name  string
+	scope Scope
+}{
+	{"desktop", ScopeDesktop},
+	{"cdp", ScopeCDP},
+	{"agent", ScopeAgent},
+	{"preview", ScopePreview},
+}
+
+// カンマ区切り, 空は全スコープ
+func ParseScopes(v string) (Scope, error) {
+	if v == "" {
+		return scopeAll, nil
+	}
+	var s Scope
+	for _, name := range strings.Split(v, ",") {
+		sc := scopeByName(strings.TrimSpace(name))
+		if sc == 0 {
+			return 0, fmt.Errorf("unknown scope %q", strings.TrimSpace(name))
+		}
+		s |= sc
+	}
+	return s, nil
+}
+
+func scopeByName(name string) Scope {
+	for _, n := range scopeNames {
+		if n.name == name {
+			return n.scope
+		}
+	}
+	return 0
+}
+
+func (s Scope) Names() []string {
+	names := []string{}
+	for _, n := range scopeNames {
+		if s&n.scope != 0 {
+			names = append(names, n.name)
+		}
+	}
+	return names
+}
+
+func (a *Auth) sign(vmID string, exp int64, scope Scope) string {
 	m := hmac.New(sha256.New, a.accessKey)
-	fmt.Fprintf(m, "%s\n%d", vmID, exp)
+	fmt.Fprintf(m, "%s\n%d\n%d", vmID, exp, scope)
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
-// 形式: <有効期限unix秒>.<HMAC>, VM ID単位で有効
-func (a *Auth) IssueAccess(vmID string, ttl time.Duration, now time.Time) (string, time.Time) {
+// 形式: <有効期限unix秒>.<スコープ>.<HMAC>, VM ID単位で有効
+func (a *Auth) IssueAccess(vmID string, scope Scope, ttl time.Duration, now time.Time) (string, time.Time) {
 	exp := now.Add(ttl).Truncate(time.Second)
-	return strconv.FormatInt(exp.Unix(), 10) + "." + a.sign(vmID, exp.Unix()), exp
+	return strconv.FormatInt(exp.Unix(), 10) + "." + strconv.Itoa(int(scope)) + "." + a.sign(vmID, exp.Unix(), scope), exp
 }
 
-func (a *Auth) verifyAccess(vmID, token string, now time.Time) bool {
-	expStr, sig, ok := strings.Cut(token, ".")
-	if !ok {
-		return false
+// 不正, 期限切れ時は0
+func (a *Auth) verifyAccess(vmID, token string, now time.Time) Scope {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return 0
 	}
-	exp, err := strconv.ParseInt(expStr, 10, 64)
+	exp, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || now.Unix() >= exp {
-		return false
+		return 0
 	}
-	return hmac.Equal([]byte(sig), []byte(a.sign(vmID, exp)))
+	n, err := strconv.ParseUint(parts[1], 10, 8)
+	scope := Scope(n)
+	if err != nil || scope == 0 || scope&^scopeAll != 0 {
+		return 0
+	}
+	if !hmac.Equal([]byte(parts[2]), []byte(a.sign(vmID, exp, scope))) {
+		return 0
+	}
+	return scope
 }

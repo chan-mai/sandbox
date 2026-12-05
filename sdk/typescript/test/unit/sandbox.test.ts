@@ -1,7 +1,8 @@
-import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Client, Sandbox, SandboxError } from '../../src/index.js';
 
+import type { IncomingMessage, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 type Recorded = {
@@ -46,12 +47,18 @@ beforeEach(async () => {
 		if (path === '/v1/vms' && req.method === 'POST') return json(201, vm);
 		if (path === '/v1/vms/vm-0123abcd/access') {
 			accessIssued++;
+			const scope = new URL(req.url!, 'http://x').searchParams.get('scopes') ?? '';
+			const token = `${scope}-${accessIssued}`;
+			const urls: Record<string, string> = {
+				desktop: `${base}/vms/vm-0123abcd/desktop/?access_token=${token}`,
+				cdp: `${base}/vms/vm-0123abcd/cdp`,
+				agent: `${base}/vms/vm-0123abcd/agent`,
+			};
 			return json(201, {
-				token: `access-${accessIssued}`,
+				token,
 				expires_at: new Date(Date.now() + accessTTL * 1000).toISOString(),
-				desktop_url: `${base}/vms/vm-0123abcd/desktop/?access_token=access-${accessIssued}`,
-				cdp_url: `${base}/vms/vm-0123abcd/cdp`,
-				agent_url: `${base}/vms/vm-0123abcd/agent`,
+				scopes: [scope],
+				[`${scope}_url`]: urls[scope],
 			});
 		}
 		if (path === '/vms/vm-0123abcd/agent/exec') {
@@ -119,15 +126,27 @@ describe('Sandbox', () => {
 		expect(JSON.parse(r.body)).toEqual({ vcpus: 4, memory_mib: 4096, idle_timeout: 300 });
 	});
 
-	it('Gateway用アクセストークンを1つ発行して共有', async () => {
+	it('Agent用アクセストークンを1つ発行して共有', async () => {
 		const sb = await Sandbox.create({ client: client() });
 		const [a, b] = await Promise.all([sb.exec('true'), sb.exec('true', { timeout: 1500, cwd: '/tmp' })]);
 		expect(a).toEqual({ exitCode: 3, stdout: 'out', stderr: 'err', stdoutTruncated: false, stderrTruncated: false, timedOut: true });
 		expect(b.exitCode).toBe(3);
 		expect(accessIssued).toBe(1);
 		const execs = requests.filter(r => r.url.endsWith('/agent/exec'));
-		expect(execs.map(r => r.authorization)).toEqual(['Bearer access-1', 'Bearer access-1']);
+		expect(execs.map(r => r.authorization)).toEqual(['Bearer agent-1', 'Bearer agent-1']);
 		expect(JSON.parse(execs[1]!.body)).toEqual({ command: 'true', cwd: '/tmp', timeout: '1500ms' });
+	});
+
+	it('デスクトップ表示, CDP, Agentごとに別スコープのアクセストークンを発行', async () => {
+		const sb = await Sandbox.create({ client: client() });
+		const url = await sb.desktop.getURL();
+		const cdp = await sb.browser.cdpEndpoint();
+		await sb.exec('true');
+		const issued = requests.filter(r => r.url.startsWith('/v1/vms/vm-0123abcd/access'));
+		expect(issued.map(r => new URL(r.url, 'http://x').searchParams.get('scopes'))).toEqual(['desktop', 'cdp', 'agent']);
+		expect(url).toBe(`${base}/vms/vm-0123abcd/desktop/?access_token=desktop-1`);
+		expect(cdp).toEqual({ url: `${base}/vms/vm-0123abcd/cdp`, headers: { authorization: 'Bearer cdp-2' } });
+		expect(requests.at(-1)!.authorization).toBe('Bearer agent-3');
 	});
 
 	it('期限切れ前にアクセストークンを再発行', async () => {
@@ -179,7 +198,7 @@ describe('Sandbox', () => {
 			'POST /desktop/press {"key":"Ctrl+L"}',
 			'POST /desktop/paste {"text":"日本語","key":"Ctrl+Shift+V"}',
 		]);
-		expect(calls.every(r => r.authorization === 'Bearer access-1')).toBe(true);
+		expect(calls.every(r => r.authorization === 'Bearer agent-1')).toBe(true);
 	});
 
 	it('録画の開始, 停止, ダウンロード, 削除', async () => {

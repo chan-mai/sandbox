@@ -1,5 +1,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { Client, Sandbox, SandboxError, type SnapshotInfo } from '../../src/index.js';
+import { Client, Sandbox, SandboxError } from '../../src/index.js';
+
+import type { SnapshotInfo } from '../../src/index.js';
 
 // 要SANDBOX_API_URL, SANDBOX_API_TOKEN, -shapes 2x2048
 const client = new Client();

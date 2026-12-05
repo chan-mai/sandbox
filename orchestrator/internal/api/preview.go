@@ -67,7 +67,7 @@ func (s *Server) createPortAccess(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	token, exp := s.auth.IssueAccess(id, ttl, time.Now())
+	token, exp := s.auth.IssueAccess(id, ScopePreview, ttl, time.Now())
 	host := "p" + strconv.Itoa(port) + "-" + id + "." + s.previewDomain
 	if _, p, err := net.SplitHostPort(r.Host); err == nil {
 		host = net.JoinHostPort(host, p)
@@ -83,15 +83,14 @@ func (s *Server) createPortAccess(w http.ResponseWriter, r *http.Request) {
 // Authorizationはゲスト内アプリ用に保持, 認証はクエリとCookieのみ
 func (s *Server) proxyPreview(w http.ResponseWriter, r *http.Request, id string, port int) {
 	token := r.URL.Query().Get(accessQueryParam)
-	ok := token != "" && s.auth.verifyAccess(id, token, time.Now())
-	if !ok {
-		if c, err := r.Cookie(accessCookie); err == nil {
-			ok = s.auth.verifyAccess(id, c.Value, time.Now())
-		}
+	granted := s.auth.verifyAccess(id, token, time.Now())
+	if granted&ScopePreview == 0 {
 		token = ""
+		if c, err := r.Cookie(accessCookie); err == nil {
+			granted = s.auth.verifyAccess(id, c.Value, time.Now())
+		}
 	}
-	if !ok {
-		writeJSON(w, http.StatusUnauthorized, errorBody("missing or invalid access token"))
+	if !authorized(w, granted, ScopePreview) {
 		return
 	}
 	release, err := s.m.TrackConnection(id)

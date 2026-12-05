@@ -3,8 +3,10 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,33 +48,110 @@ func TestLoadAuthGeneratesPrivateTokenOnce(t *testing.T) {
 func TestAccessTokenScopedToVMAndExpiry(t *testing.T) {
 	a, _ := newAuth(t)
 	now := time.Unix(1_800_000_000, 0)
-	tok, exp := a.IssueAccess("vm-00000001", time.Hour, now)
+	scope := ScopeDesktop | ScopeCDP
+	tok, exp := a.IssueAccess("vm-00000001", scope, time.Hour, now)
 	if !exp.Equal(now.Add(time.Hour)) {
 		t.Errorf("exp = %v", exp)
 	}
-	if !a.verifyAccess("vm-00000001", tok, now) {
-		t.Error("valid token rejected")
+	if got := a.verifyAccess("vm-00000001", tok, now); got != scope {
+		t.Errorf("scope = %v, want %v", got, scope)
 	}
-	if a.verifyAccess("vm-00000002", tok, now) {
+	if a.verifyAccess("vm-00000002", tok, now) != 0 {
 		t.Error("token accepted for another vm")
 	}
-	if a.verifyAccess("vm-00000001", tok, exp) {
+	if a.verifyAccess("vm-00000001", tok, exp) != 0 {
 		t.Error("expired token accepted")
 	}
-	exp2, sig, _ := strings.Cut(tok, ".")
-	if a.verifyAccess("vm-00000001", exp2+"0."+sig, now) {
+	parts := strings.Split(tok, ".")
+	if a.verifyAccess("vm-00000001", parts[0]+"0."+parts[1]+"."+parts[2], now) != 0 {
 		t.Error("token with modified expiry accepted")
 	}
+	for _, sc := range []string{"15", "0", "16"} {
+		if a.verifyAccess("vm-00000001", parts[0]+"."+sc+"."+parts[2], now) != 0 {
+			t.Errorf("token with scope %s accepted", sc)
+		}
+	}
+	if a.verifyAccess("vm-00000001", parts[0]+"."+parts[2], now) != 0 {
+		t.Error("token without scope accepted")
+	}
 	other, _ := newAuth(t)
-	if other.verifyAccess("vm-00000001", tok, now) {
+	if other.verifyAccess("vm-00000001", tok, now) != 0 {
 		t.Error("token accepted with another api token")
+	}
+}
+
+func TestParseScopes(t *testing.T) {
+	cases := map[string]Scope{
+		"":                          scopeAll,
+		"desktop":                   ScopeDesktop,
+		"cdp, agent":                ScopeCDP | ScopeAgent,
+		"desktop,cdp,agent,preview": scopeAll,
+		"preview,preview":           ScopePreview,
+	}
+	for v, want := range cases {
+		got, err := ParseScopes(v)
+		if err != nil || got != want {
+			t.Errorf("%q: got %v %v, want %v", v, got, err, want)
+		}
+	}
+	for _, v := range []string{"admin", "desktop,", ","} {
+		if _, err := ParseScopes(v); err == nil {
+			t.Errorf("%q: expected error", v)
+		}
+	}
+	if got := (ScopeAgent | ScopeDesktop).Names(); !slices.Equal(got, []string{"desktop", "agent"}) {
+		t.Errorf("Names = %v", got)
+	}
+}
+
+func TestAuthorizeVMScopes(t *testing.T) {
+	a, _ := newAuth(t)
+	s := &Server{auth: a}
+	desktop, _ := a.IssueAccess("vm-00000001", ScopeDesktop, time.Hour, time.Now())
+	preview, _ := a.IssueAccess("vm-00000001", ScopePreview, time.Hour, time.Now())
+	cases := []struct {
+		name   string
+		header string
+		query  string
+		cookie string
+		need   Scope
+		want   int
+	}{
+		{"api token", "Bearer " + string(a.apiToken), "", "", ScopeAgent, http.StatusOK},
+		{"desktop token for desktop", "", desktop, "", ScopeDesktop, http.StatusOK},
+		{"desktop token for agent", "Bearer " + desktop, "", "", ScopeAgent, http.StatusForbidden},
+		{"desktop cookie for cdp", "", "", desktop, ScopeCDP, http.StatusForbidden},
+		{"preview token for agent", "", preview, "", ScopeAgent, http.StatusForbidden},
+		{"invalid token", "Bearer x", "", "", ScopeAgent, http.StatusUnauthorized},
+		{"no token", "", "", "", ScopeDesktop, http.StatusUnauthorized},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest(http.MethodGet, "/vms/vm-00000001/x/?"+url.Values{accessQueryParam: {c.query}}.Encode(), nil)
+		if c.query == "" {
+			r.URL.RawQuery = ""
+		}
+		if c.header != "" {
+			r.Header.Set("Authorization", c.header)
+		}
+		if c.cookie != "" {
+			r.AddCookie(&http.Cookie{Name: accessCookie, Value: c.cookie})
+		}
+		w := httptest.NewRecorder()
+		granted, _ := s.authorizeVM(r, "vm-00000001")
+		code := http.StatusOK
+		if !authorized(w, granted, c.need) {
+			code = w.Code
+		}
+		if code != c.want {
+			t.Errorf("%s: status %d, want %d", c.name, code, c.want)
+		}
 	}
 }
 
 func TestRequireAPI(t *testing.T) {
 	a, _ := newAuth(t)
 	h := a.requireAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	access, _ := a.IssueAccess("vm-00000001", time.Hour, time.Now())
+	access, _ := a.IssueAccess("vm-00000001", scopeAll, time.Hour, time.Now())
 	cases := []struct {
 		header string
 		want   int

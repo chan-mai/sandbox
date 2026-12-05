@@ -7,6 +7,7 @@ export {
 	SandboxDesktop,
 	SandboxFiles,
 	SandboxPty,
+	type AccessScope,
 	type CDPEndpoint,
 	type SandboxOptions,
 } from './sandbox.js';

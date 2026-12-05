@@ -48,10 +48,10 @@ func New(m *sandbox.Manager, auth *Auth, log *slog.Logger, previewDomain string)
 
 	root := http.NewServeMux()
 	root.Handle("/v1/", auth.requireAPI(mux))
-	// 認証はVM単位のアクセストークン
-	root.HandleFunc("/vms/{id}/desktop/", s.proxyVM("desktop", sandbox.DesktopPort))
-	root.HandleFunc("/vms/{id}/cdp/", s.proxyVM("cdp", sandbox.CDPPort))
-	root.HandleFunc("/vms/{id}/agent/", s.proxyVM("agent", sandbox.AgentPort))
+	// 認証はVM, スコープ単位のアクセストークン
+	root.HandleFunc("/vms/{id}/desktop/", s.proxyVM("desktop", ScopeDesktop, sandbox.DesktopPort))
+	root.HandleFunc("/vms/{id}/cdp/", s.proxyVM("cdp", ScopeCDP, sandbox.CDPPort))
+	root.HandleFunc("/vms/{id}/agent/", s.proxyVM("agent", ScopeAgent, sandbox.AgentPort))
 	return s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if id, port, ok := s.previewTarget(r.Host); ok {
 			s.proxyPreview(w, r, id, port)

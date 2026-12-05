@@ -1,6 +1,8 @@
-import { Client, type ClientOptions } from './client.js';
-import { Pty, type PtyOptions } from './pty.js';
+import { Client } from './client.js';
+import { Pty } from './pty.js';
 
+import type { ClientOptions } from './client.js';
+import type { PtyOptions } from './pty.js';
 import type {
 	ClickOptions,
 	CreateOptions,
@@ -25,17 +27,17 @@ const defaultReadyTimeoutMs = 120_000;
 type AccessResponse = {
 	token: string;
 	expires_at: string;
-	desktop_url: string;
-	cdp_url: string;
-	agent_url: string;
+	desktop_url?: string;
+	cdp_url?: string;
+	agent_url?: string;
 };
+
+export type AccessScope = 'desktop' | 'cdp' | 'agent';
 
 type Access = {
 	token: string;
 	expiresAt: number;
-	desktopURL: string;
-	cdpURL: string;
-	agentURL: string;
+	url: string;
 };
 
 export type SandboxOptions = ClientOptions & { client?: Client };
@@ -51,8 +53,8 @@ function readyQuery(timeoutMs: number | undefined): Record<string, string> {
 export class Sandbox {
 	readonly client: Client;
 	info: SandboxInfo;
-	#access: Access | undefined;
-	#accessPending: Promise<Access> | undefined;
+	readonly #access = new Map<AccessScope, Access>();
+	readonly #accessPending = new Map<AccessScope, Promise<Access>>();
 
 	readonly files: SandboxFiles;
 	readonly pty: SandboxPty;
@@ -199,37 +201,39 @@ export class Sandbox {
 		return this.info;
 	}
 
-	// VM単位のアクセストークン, 期限前に再発行
-	async access(): Promise<Access> {
-		if (this.#access && this.#access.expiresAt - Date.now() > accessRenewMarginMs) {
-			return this.#access;
+	// VM, スコープ単位のアクセストークン, 期限前に再発行
+	async access(scope: AccessScope): Promise<Access> {
+		const cached = this.#access.get(scope);
+		if (cached && cached.expiresAt - Date.now() > accessRenewMarginMs) {
+			return cached;
 		}
-		this.#accessPending ??= this.client
-			.api<AccessResponse>('POST', this.path('/access'), undefined, { ttl: `${accessTTLSeconds}s` })
-			.then(res => {
-				this.#access = {
-					token: res.token,
-					expiresAt: Date.parse(res.expires_at),
-					desktopURL: res.desktop_url,
-					cdpURL: res.cdp_url,
-					agentURL: res.agent_url,
-				};
-				return this.#access;
-			})
-			.finally(() => {
-				this.#accessPending = undefined;
-			});
-		return this.#accessPending;
+		let pending = this.#accessPending.get(scope);
+		if (!pending) {
+			pending = this.client
+				.api<AccessResponse>('POST', this.path('/access'), undefined, { ttl: `${accessTTLSeconds}s`, scopes: scope })
+				.then(res => {
+					const url = { desktop: res.desktop_url, cdp: res.cdp_url, agent: res.agent_url }[scope];
+					if (url === undefined) throw new Error(`access response has no ${scope} url`);
+					const a = { token: res.token, expiresAt: Date.parse(res.expires_at), url };
+					this.#access.set(scope, a);
+					return a;
+				})
+				.finally(() => {
+					this.#accessPending.delete(scope);
+				});
+			this.#accessPending.set(scope, pending);
+		}
+		return pending;
 	}
 
 	async agent<T>(method: string, path: string, body?: unknown): Promise<T> {
-		const a = await this.access();
-		return this.client.request<T>(method, a.agentURL + path, `Bearer ${a.token}`, body);
+		const a = await this.access('agent');
+		return this.client.request<T>(method, a.url + path, `Bearer ${a.token}`, body);
 	}
 
 	async agentRaw(method: string, path: string, body?: BodyInit): Promise<Response> {
-		const a = await this.access();
-		return this.client.raw(method, a.agentURL + path, `Bearer ${a.token}`, body);
+		const a = await this.access('agent');
+		return this.client.raw(method, a.url + path, `Bearer ${a.token}`, body);
 	}
 }
 
@@ -286,8 +290,8 @@ export class SandboxPty {
 
 	// WebSocketのヘッダ指定不可, トークンはクエリで送信
 	async create(opts: PtyOptions = {}): Promise<Pty> {
-		const a = await this.#sb.access();
-		const u = new URL(a.agentURL + '/pty');
+		const a = await this.#sb.access('agent');
+		const u = new URL(a.url + '/pty');
 		u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
 		u.searchParams.set('access_token', a.token);
 		if (opts.cols !== undefined) u.searchParams.set('cols', String(opts.cols));
@@ -310,8 +314,8 @@ export class SandboxBrowser {
 	}
 
 	async cdpEndpoint(): Promise<CDPEndpoint> {
-		const a = await this.#sb.access();
-		return { url: a.cdpURL, headers: { authorization: `Bearer ${a.token}` } };
+		const a = await this.#sb.access('cdp');
+		return { url: a.url, headers: { authorization: `Bearer ${a.token}` } };
 	}
 
 	async connect(): Promise<import('playwright-core').Browser> {
@@ -333,9 +337,9 @@ export class SandboxDesktop {
 		this.#sb = sb;
 	}
 
-	// URLにアクセストークン含む, ブラウザでそのまま表示可
+	// URLにdesktopスコープ限定のアクセストークン含む, ブラウザでそのまま表示可
 	async getURL(): Promise<string> {
-		return (await this.#sb.access()).desktopURL;
+		return (await this.#sb.access('desktop')).url;
 	}
 
 	// PNG

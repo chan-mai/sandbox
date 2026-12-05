@@ -17,12 +17,14 @@ import (
 	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
 )
 
+// URLは付与スコープ分のみ
 type accessResponse struct {
 	Token      string    `json:"token"`
 	ExpiresAt  time.Time `json:"expires_at"`
-	DesktopURL string    `json:"desktop_url"`
-	CDPURL     string    `json:"cdp_url"`
-	AgentURL   string    `json:"agent_url"`
+	Scopes     []string  `json:"scopes"`
+	DesktopURL string    `json:"desktop_url,omitempty"`
+	CDPURL     string    `json:"cdp_url,omitempty"`
+	AgentURL   string    `json:"agent_url,omitempty"`
 }
 
 func (s *Server) createAccess(w http.ResponseWriter, r *http.Request) {
@@ -35,17 +37,25 @@ func (s *Server) createAccess(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	token, exp := s.auth.IssueAccess(id, ttl, time.Now())
+	scope, err := ParseScopes(r.URL.Query().Get("scopes"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errorBody(err.Error()))
+		return
+	}
+	token, exp := s.auth.IssueAccess(id, scope, ttl, time.Now())
 	base := scheme(r, "http") + "://" + r.Host + vmPrefix(id)
-	q := url.Values{accessQueryParam: {token}}.Encode()
-	writeJSON(w, http.StatusCreated, accessResponse{
-		Token:      token,
-		ExpiresAt:  exp.UTC(),
-		DesktopURL: base + "desktop/?" + q,
-		// クライアントが末尾へパス連結, トークンはヘッダで送信
-		CDPURL:   base + "cdp",
-		AgentURL: base + "agent",
-	})
+	res := accessResponse{Token: token, ExpiresAt: exp.UTC(), Scopes: scope.Names()}
+	if scope&ScopeDesktop != 0 {
+		res.DesktopURL = base + "desktop/?" + url.Values{accessQueryParam: {token}}.Encode()
+	}
+	// クライアントが末尾へパス連結, トークンはヘッダで送信
+	if scope&ScopeCDP != 0 {
+		res.CDPURL = base + "cdp"
+	}
+	if scope&ScopeAgent != 0 {
+		res.AgentURL = base + "agent"
+	}
+	writeJSON(w, http.StatusCreated, res)
 }
 
 func (s *Server) accessTTL(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
@@ -71,9 +81,12 @@ func scheme(r *http.Request, plain string) string {
 }
 
 // fromQuery: クエリ認証, Cookie発行対象
-func (s *Server) authorizeVM(r *http.Request, id string) (ok, fromQuery bool) {
+func (s *Server) authorizeVM(r *http.Request, id string) (scope Scope, fromQuery bool) {
 	if t := bearer(r); t != "" {
-		return s.auth.isAPIToken(t) || s.auth.verifyAccess(id, t, time.Now()), false
+		if s.auth.isAPIToken(t) {
+			return scopeAll, false
+		}
+		return s.auth.verifyAccess(id, t, time.Now()), false
 	}
 	if t := r.URL.Query().Get(accessQueryParam); t != "" {
 		return s.auth.verifyAccess(id, t, time.Now()), true
@@ -81,16 +94,28 @@ func (s *Server) authorizeVM(r *http.Request, id string) (ok, fromQuery bool) {
 	if c, err := r.Cookie(accessCookie); err == nil {
 		return s.auth.verifyAccess(id, c.Value, time.Now()), false
 	}
-	return false, false
+	return 0, false
 }
 
-func (s *Server) proxyVM(name string, port uint32) http.HandlerFunc {
+// 認可失敗時はエラー応答済み
+func authorized(w http.ResponseWriter, granted, need Scope) bool {
+	switch {
+	case granted == 0:
+		writeJSON(w, http.StatusUnauthorized, errorBody("missing or invalid access token"))
+		return false
+	case granted&need == 0:
+		writeJSON(w, http.StatusForbidden, errorBody("access token lacks "+need.Names()[0]+" scope"))
+		return false
+	}
+	return true
+}
+
+func (s *Server) proxyVM(name string, scope Scope, port uint32) http.HandlerFunc {
 	cdp := port == sandbox.CDPPort
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
-		ok, fromQuery := s.authorizeVM(r, id)
-		if !ok {
-			writeJSON(w, http.StatusUnauthorized, errorBody("missing or invalid access token"))
+		granted, fromQuery := s.authorizeVM(r, id)
+		if !authorized(w, granted, scope) {
 			return
 		}
 		release, err := s.m.TrackConnection(id)
@@ -111,11 +136,11 @@ func (s *Server) proxyVM(name string, port uint32) http.HandlerFunc {
 		}
 		token := r.URL.Query().Get(accessQueryParam)
 		if fromQuery {
-			// 相対パスのアセット, WebSocket要求の認証用
+			// 相対パスのアセット, WebSocket要求の認証用, スコープ別のパス
 			http.SetCookie(w, &http.Cookie{
 				Name:     accessCookie,
 				Value:    token,
-				Path:     vmPrefix(id),
+				Path:     vmPrefix(id) + name,
 				HttpOnly: true,
 				Secure:   r.TLS != nil,
 				SameSite: http.SameSiteLaxMode,
