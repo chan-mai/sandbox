@@ -7,6 +7,7 @@
     ./browser.nix
     ./selkies.nix
     ./packages.nix
+    ./fhs.nix
     ./clock.nix
     ./agent.nix
   ];
