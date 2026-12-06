@@ -72,7 +72,7 @@ func (f *fakeBackend) GetSnapshot(context.Context, string) (cluster.Snapshot, er
 	return cluster.Snapshot{}, apierr.ErrNotFound
 }
 func (f *fakeBackend) DeleteSnapshot(context.Context, string) error { return nil }
-func (f *fakeBackend) Images(context.Context) []map[string]any  { return nil }
+func (f *fakeBackend) Images(context.Context) []map[string]any      { return nil }
 func (f *fakeBackend) DialVM(context.Context, string, string, int) (net.Conn, error) {
 	return nil, &cluster.StatusError{Code: http.StatusServiceUnavailable, Message: "vm is starting, retry later", RetryAfter: "5"}
 }

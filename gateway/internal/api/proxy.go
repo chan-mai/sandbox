@@ -155,7 +155,7 @@ func (s *Server) proxyVM(name string, scope Scope, port int) http.HandlerFunc {
 					out.Header.Del("Origin")
 				}
 			},
-			Transport: s.guestTransport(id, dialVsock, port),
+			Transport:    s.guestTransport(id, dialVsock, port),
 			ErrorHandler: s.proxyError(id, port, "guest service unavailable"),
 		}
 		if cdp {

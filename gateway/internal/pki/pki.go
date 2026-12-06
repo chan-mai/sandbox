@@ -22,9 +22,9 @@ import (
 
 const (
 	// トンネルのサーバ証明書SAN
-	ServerName = "sandbox-gateway"
-	CertTTL    = 7 * 24 * time.Hour
-	caTTL      = 10 * 365 * 24 * time.Hour
+	ServerName        = "sandbox-gateway"
+	CertTTL           = 7 * 24 * time.Hour
+	caTTL             = 10 * 365 * 24 * time.Hour
 	serverRenewBefore = 2 * 24 * time.Hour
 )
 
