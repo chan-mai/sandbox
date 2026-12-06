@@ -5,6 +5,6 @@ export default defineOxfmtConfig({
 		tailwindcss: { stylesheet: './app/assets/css/main.css' },
 	},
 	overrides: {
-		ignorePatterns: ['.nuxt/**', '.output/**'],
+		ignorePatterns: ['.nuxt/**', '.output/**', '.oxlint.vize.json'],
 	},
 });

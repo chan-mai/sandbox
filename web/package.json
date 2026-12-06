@@ -7,8 +7,8 @@
 		"build": "nuxt build",
 		"preview": "nuxt preview",
 		"postinstall": "nuxt prepare",
-		"typecheck": "nuxt typecheck",
-		"lint": "oxlint",
+		"typecheck": "tsrs --runExternalCode --noEmit -p .nuxt/tsconfig.app.json && tsrs --runExternalCode --noEmit -p .nuxt/tsconfig.server.json && tsrs --runExternalCode --noEmit -p .nuxt/tsconfig.shared.json && tsrs --runExternalCode --noEmit -p .nuxt/tsconfig.node.json",
+		"lint": "TSRS_LINT_RUN_EXTERNAL_CODE=1 oxlint",
 		"format": "oxfmt",
 		"format:check": "oxfmt --check"
 	},
@@ -30,10 +30,14 @@
 	},
 	"devDependencies": {
 		"@chan-mai/oxc-config": "^1.3.0",
+		"@vizejs/nuxt": "0.853.0",
 		"oxfmt": "^0.81.0",
 		"oxlint": "^1.96.0",
+		"oxlint-plugin-vize": "0.853.0",
 		"oxlint-tsgolint": "^7.0.2009",
+		"tsrs": "7.1.0-rc.1",
 		"typescript": "^6.0.3",
+		"vize": "0.853.0",
 		"vue-tsc": "^3.4.0"
 	},
 	"engines": {

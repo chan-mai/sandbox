@@ -3,7 +3,7 @@ import tailwindcss from '@tailwindcss/vite';
 export default defineNuxtConfig({
 	compatibilityDate: '2026-12-01',
 	ssr: false,
-	modules: ['@nuxt/icon', '@nuxt/fonts'],
+	modules: ['@vizejs/nuxt', '@nuxt/icon', '@nuxt/fonts'],
 	css: ['~/assets/css/main.css'],
 	app: {
 		head: {
