@@ -48,7 +48,13 @@ func (s *Server) previewTarget(host string) (id string, port int, ok bool) {
 	return mt[2], port, ok
 }
 
-func (s *Server) createPortAccess(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createPortAccess(admin bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.writePortAccess(w, r, admin)
+	}
+}
+
+func (s *Server) writePortAccess(w http.ResponseWriter, r *http.Request, admin bool) {
 	if s.previewDomain == "" {
 		writeJSON(w, http.StatusNotFound, errorBody("port preview is disabled, set -preview-domain"))
 		return
@@ -59,8 +65,7 @@ func (s *Server) createPortAccess(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errorBody("port must be between 1 and 65535"))
 		return
 	}
-	if _, err := s.m.Get(r.Context(), id, false); err != nil {
-		s.writeError(w, err)
+	if _, ok := s.lookupVM(w, r, admin, false); !ok {
 		return
 	}
 	ttl, ok := s.accessTTL(w, r)

@@ -37,6 +37,22 @@ export function isLive(vm: SandboxInfo): boolean {
 	return vm.state === 'running' && vm.ready !== false;
 }
 
+let adminScope = false;
+
+// /admin/以下の表示中は全ユーザ対象の管理者用API
+export function setAdminScope(admin: boolean): void {
+	adminScope = admin;
+}
+
+export function apiBase(): string {
+	return adminScope ? '/v1/admin' : '/v1';
+}
+
+// 画面遷移先のパスの接頭辞
+export function pagePrefix(): string {
+	return adminScope ? '/admin' : '';
+}
+
 export function vmPath(id: string, suffix = ''): string {
-	return `/v1/vms/${encodeURIComponent(id)}${suffix}`;
+	return `${apiBase()}/vms/${encodeURIComponent(id)}${suffix}`;
 }

@@ -37,7 +37,7 @@ async function issue(id: string, scope: Exclude<AccessScope, 'cdp'>): Promise<VM
 }
 
 export async function vmAccess(id: string, scope: Exclude<AccessScope, 'cdp'>): Promise<VMAccess> {
-	const key = `${id}:${scope}`;
+	const key = `${apiBase()}:${id}:${scope}`;
 	const cached = cache.get(key);
 	if (cached !== undefined) {
 		const a = await cached.catch(() => undefined);

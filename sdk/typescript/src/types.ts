@@ -20,6 +20,8 @@ export type ImageInfo = {
 export type SandboxInfo = {
 	id: string;
 	name?: string;
+	// 作成したユーザ名
+	owner?: string;
 	created_at: string;
 	snapshot_id?: string;
 	state: SandboxState;
@@ -33,6 +35,7 @@ export type SandboxInfo = {
 export type SnapshotInfo = {
 	id: string;
 	vm_id: string;
+	owner?: string;
 	created_at: string;
 	shape: Shape;
 	image: ImageInfo;
@@ -125,4 +128,38 @@ export type RecordingInfo = {
 	state: 'recording' | 'stopped';
 	size: number;
 	started_at?: string;
+};
+
+export type Role = 'admin' | 'user';
+
+// GET /v1/meの応答
+export type Principal = {
+	user: string;
+	role: Role;
+	via: 'session' | 'api_key';
+};
+
+export type APIKeyInfo = {
+	id: string;
+	user: string;
+	name: string;
+	created_at: string;
+	expires_at?: string;
+	last_used_at?: string;
+};
+
+export type PasskeyInfo = {
+	id: string;
+	name: string;
+	created_at: string;
+	last_used_at?: string;
+};
+
+export type UserInfo = {
+	name: string;
+	role: Role;
+	disabled: boolean;
+	created_at: string;
+	passkeys: number;
+	api_keys: number;
 };

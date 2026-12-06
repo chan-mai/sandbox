@@ -27,10 +27,15 @@ type accessResponse struct {
 	AgentURL   string    `json:"agent_url,omitempty"`
 }
 
-func (s *Server) createAccess(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createAccess(admin bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.writeAccess(w, r, admin)
+	}
+}
+
+func (s *Server) writeAccess(w http.ResponseWriter, r *http.Request, admin bool) {
 	id := r.PathValue("id")
-	if _, err := s.m.Get(r.Context(), id, false); err != nil {
-		s.writeError(w, err)
+	if _, ok := s.lookupVM(w, r, admin, false); !ok {
 		return
 	}
 	ttl, ok := s.accessTTL(w, r)
@@ -83,9 +88,6 @@ func scheme(r *http.Request, plain string) string {
 // fromQuery: クエリ認証, Cookie発行対象
 func (s *Server) authorizeVM(r *http.Request, id string) (scope Scope, fromQuery bool) {
 	if t := bearer(r); t != "" {
-		if s.auth.isAPIToken(t) {
-			return scopeAll, false
-		}
 		return s.auth.verifyAccess(id, t, time.Now()), false
 	}
 	if t := r.URL.Query().Get(accessQueryParam); t != "" {

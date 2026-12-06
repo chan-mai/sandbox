@@ -5,18 +5,32 @@ const nav = [
 	{ to: '/machines', label: 'Machines', icon: 'lucide:box' },
 	{ to: '/snapshots', label: 'Snapshots', icon: 'lucide:layers' },
 	{ to: '/images', label: 'Images', icon: 'lucide:disc-3' },
+	{ to: '/api-keys', label: 'API keys', icon: 'lucide:key-round' },
+];
+
+const adminNav = [
+	{ to: '/admin/machines', label: 'All machines', icon: 'lucide:boxes' },
+	{ to: '/admin/snapshots', label: 'All snapshots', icon: 'lucide:layers-2' },
+	{ to: '/admin/users', label: 'Users', icon: 'lucide:users' },
 ];
 
 const collapsedKey = 'sidebar-collapsed';
 const collapsed = ref(false);
-const endpoint = ref<string>();
+const session = useAuthSession();
 const motion = useMotion('pop');
 const route = useRoute();
 
-onMounted(async () => {
+const sections = computed(() =>
+	session.value?.role === 'admin'
+		? [
+				{ label: undefined, items: nav },
+				{ label: 'Admin', items: adminNav },
+			]
+		: [{ label: undefined, items: nav }],
+);
+
+onMounted(() => {
 	collapsed.value = localStorage.getItem(collapsedKey) === '1';
-	const s = await $fetch<{ endpoint?: string }>('/api/session').catch(() => undefined);
-	endpoint.value = s?.endpoint;
 });
 
 function toggle(): void {
@@ -26,7 +40,7 @@ function toggle(): void {
 
 async function signOut(): Promise<void> {
 	await $fetch('/api/session', { method: 'DELETE' });
-	useState('authenticated').value = false;
+	session.value = null;
 	await navigateTo('/login');
 }
 </script>
@@ -52,35 +66,41 @@ async function signOut(): Promise<void> {
 			</button>
 		</div>
 
-		<nav class="mt-7 flex flex-col gap-1" :class="{ 'items-center': collapsed }">
-			<NuxtLink
-				v-for="item in nav"
-				:key="item.to"
-				:to="item.to"
-				:title="collapsed ? item.label : undefined"
-				class="flex items-center gap-3 rounded-xl transition-colors hover:bg-raised hover:text-fg"
-				:class="[
-					collapsed ? 'size-10 justify-center' : 'px-3 py-2',
-					route.path.startsWith(item.to) ? 'bg-raised font-semibold text-fg' : 'text-muted',
-				]"
-			>
-				<Icon :name="item.icon" class="size-[18px] shrink-0" />
-				<span v-if="!collapsed">{{ item.label }}</span>
-			</NuxtLink>
+		<nav class="mt-7 flex flex-col gap-6" :class="{ 'items-center': collapsed }">
+			<div v-for="section in sections" :key="section.label ?? ''" class="flex flex-col gap-1" :class="{ 'items-center': collapsed }">
+				<span v-if="section.label && !collapsed" class="px-3 pb-1 text-[11px] tracking-wider text-subtle uppercase">{{
+					section.label
+				}}</span>
+				<span v-else-if="section.label" class="mb-1 h-px w-8 bg-line" aria-hidden="true" />
+				<NuxtLink
+					v-for="item in section.items"
+					:key="item.to"
+					:to="item.to"
+					:title="collapsed ? item.label : undefined"
+					class="flex items-center gap-3 rounded-xl transition-colors hover:bg-raised hover:text-fg"
+					:class="[
+						collapsed ? 'size-10 justify-center' : 'px-3 py-2',
+						route.path.startsWith(item.to) ? 'bg-raised font-semibold text-fg' : 'text-muted',
+					]"
+				>
+					<Icon :name="item.icon" class="size-[18px] shrink-0" />
+					<span v-if="!collapsed">{{ item.label }}</span>
+				</NuxtLink>
+			</div>
 		</nav>
 
 		<Menu as="div" class="relative mt-auto" :class="{ 'w-full': !collapsed }">
 			<div class="flex items-center gap-3" :class="collapsed ? '' : 'rounded-2xl border border-line py-2.5 pr-2 pl-2.5'">
 				<MenuButton v-if="collapsed" class="grid size-9 place-items-center rounded-full bg-accent/10 text-accent" aria-label="Account">
-					<Icon name="lucide:server" class="size-4" />
+					<Icon name="lucide:user" class="size-4" />
 				</MenuButton>
 				<template v-else>
 					<span class="grid size-9 shrink-0 place-items-center rounded-full bg-accent/10 text-accent">
-						<Icon name="lucide:server" class="size-4" />
+						<Icon name="lucide:user" class="size-4" />
 					</span>
 					<div class="flex min-w-0 flex-col">
-						<span class="truncate text-[13px] font-semibold">Orchestrator</span>
-						<span class="truncate font-mono text-[11px] text-muted">{{ endpoint }}</span>
+						<span class="truncate text-[13px] font-semibold">{{ session?.user }}</span>
+						<span class="truncate text-[11px] text-muted">{{ session?.role }}</span>
 					</div>
 					<MenuButton
 						class="ml-auto grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-raised hover:text-fg"
@@ -95,6 +115,11 @@ async function signOut(): Promise<void> {
 					class="absolute bottom-full z-30 mb-2 flex w-44 origin-bottom-left flex-col rounded-xl border border-line bg-panel p-1 shadow-xl outline-none"
 					:class="collapsed ? 'left-0' : 'right-0'"
 				>
+					<MenuItem v-slot="{ active }">
+						<NuxtLink to="/account" class="flex items-center gap-2 rounded-lg px-2 py-1.5" :class="{ 'bg-raised': active }">
+							<Icon name="lucide:user-round" class="size-4" />Account
+						</NuxtLink>
+					</MenuItem>
 					<MenuItem v-slot="{ active }">
 						<button
 							type="button"

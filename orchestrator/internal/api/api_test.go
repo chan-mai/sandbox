@@ -14,7 +14,7 @@ import (
 
 func newAuth(t *testing.T) (*Auth, string) {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "api-token")
+	p := filepath.Join(t.TempDir(), "access-key")
 	a, err := LoadAuth(p)
 	if err != nil {
 		t.Fatal(err)
@@ -22,7 +22,7 @@ func newAuth(t *testing.T) (*Auth, string) {
 	return a, p
 }
 
-func TestLoadAuthGeneratesPrivateTokenOnce(t *testing.T) {
+func TestLoadAuthGeneratesPrivateKeyOnce(t *testing.T) {
 	a, p := newAuth(t)
 	fi, err := os.Stat(p)
 	if err != nil {
@@ -35,13 +35,13 @@ func TestLoadAuthGeneratesPrivateTokenOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(a.apiToken) != string(b.apiToken) {
-		t.Error("token changed on reload")
+	if string(a.accessKey) != string(b.accessKey) {
+		t.Error("key changed on reload")
 	}
 	short := filepath.Join(t.TempDir(), "short")
 	os.WriteFile(short, []byte("abc\n"), 0o600)
 	if _, err := LoadAuth(short); err == nil {
-		t.Error("expected error for short token")
+		t.Error("expected error for short key")
 	}
 }
 
@@ -76,7 +76,7 @@ func TestAccessTokenScopedToVMAndExpiry(t *testing.T) {
 	}
 	other, _ := newAuth(t)
 	if other.verifyAccess("vm-00000001", tok, now) != 0 {
-		t.Error("token accepted with another api token")
+		t.Error("token accepted with another access key")
 	}
 }
 
@@ -109,6 +109,7 @@ func TestAuthorizeVMScopes(t *testing.T) {
 	s := &Server{auth: a}
 	desktop, _ := a.IssueAccess("vm-00000001", ScopeDesktop, time.Hour, time.Now())
 	preview, _ := a.IssueAccess("vm-00000001", ScopePreview, time.Hour, time.Now())
+	agent, _ := a.IssueAccess("vm-00000001", ScopeAgent, time.Hour, time.Now())
 	cases := []struct {
 		name   string
 		header string
@@ -117,7 +118,7 @@ func TestAuthorizeVMScopes(t *testing.T) {
 		need   Scope
 		want   int
 	}{
-		{"api token", "Bearer " + string(a.apiToken), "", "", ScopeAgent, http.StatusOK},
+		{"agent token for agent", "Bearer " + agent, "", "", ScopeAgent, http.StatusOK},
 		{"desktop token for desktop", "", desktop, "", ScopeDesktop, http.StatusOK},
 		{"desktop token for agent", "Bearer " + desktop, "", "", ScopeAgent, http.StatusForbidden},
 		{"desktop cookie for cdp", "", "", desktop, ScopeCDP, http.StatusForbidden},
@@ -144,32 +145,6 @@ func TestAuthorizeVMScopes(t *testing.T) {
 		}
 		if code != c.want {
 			t.Errorf("%s: status %d, want %d", c.name, code, c.want)
-		}
-	}
-}
-
-func TestRequireAPI(t *testing.T) {
-	a, _ := newAuth(t)
-	h := a.requireAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	access, _ := a.IssueAccess("vm-00000001", scopeAll, time.Hour, time.Now())
-	cases := []struct {
-		header string
-		want   int
-	}{
-		{"", http.StatusUnauthorized},
-		{"Bearer wrong", http.StatusUnauthorized},
-		{"Bearer " + access, http.StatusUnauthorized},
-		{"Bearer " + string(a.apiToken), http.StatusOK},
-	}
-	for _, c := range cases {
-		r := httptest.NewRequest(http.MethodGet, "/v1/vms", nil)
-		if c.header != "" {
-			r.Header.Set("Authorization", c.header)
-		}
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		if w.Code != c.want {
-			t.Errorf("Authorization %q: status %d, want %d", c.header, w.Code, c.want)
 		}
 	}
 }

@@ -1,8 +1,18 @@
+const publicPages = new Set(['/login', '/enroll']);
+
 export default defineNuxtRouteMiddleware(async to => {
-	const authenticated = useState<boolean | undefined>('authenticated', () => undefined);
-	authenticated.value ??= (await $fetch<{ authenticated: boolean }>('/api/session')).authenticated;
-	if (to.path === '/login') {
-		return authenticated.value ? navigateTo('/machines') : undefined;
+	const session = useAuthSession();
+	if (session.value === undefined) {
+		await loadSession();
 	}
-	return authenticated.value ? undefined : navigateTo('/login');
+	if (publicPages.has(to.path)) {
+		return to.path === '/login' && session.value ? navigateTo('/machines') : undefined;
+	}
+	if (!session.value) {
+		return navigateTo('/login');
+	}
+	if (to.path.startsWith('/admin/') && session.value.role !== 'admin') {
+		return navigateTo('/machines');
+	}
+	return undefined;
 });

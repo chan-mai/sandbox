@@ -24,7 +24,7 @@ export function errorStatus(err: unknown): number | undefined {
 export const api = $fetch.create({
 	onResponseError({ response }) {
 		if (response.status === 401) {
-			useState('authenticated').value = false;
+			useAuthSession().value = null;
 			void navigateTo('/login');
 		}
 	},

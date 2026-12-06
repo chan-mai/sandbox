@@ -42,7 +42,10 @@ type Access = {
 
 export type SandboxOptions = ClientOptions & { client?: Client };
 
-function clientOf(opts: SandboxOptions): Client {
+// admin.tsからの生成用, index.tsから非公開
+export let attachSandbox: (client: Client, info: SandboxInfo, apiBase: string) => Sandbox;
+
+export function clientOf(opts: SandboxOptions): Client {
 	return opts.client ?? new Client(opts);
 }
 
@@ -51,8 +54,14 @@ function readyQuery(timeoutMs: number | undefined): Record<string, string> {
 }
 
 export class Sandbox {
+	static {
+		attachSandbox = (client, info, apiBase) => new Sandbox(client, info, apiBase);
+	}
+
 	readonly client: Client;
 	info: SandboxInfo;
+	// 管理者用は/v1/admin
+	readonly #apiBase: string;
 	readonly #access = new Map<AccessScope, Access>();
 	readonly #accessPending = new Map<AccessScope, Promise<Access>>();
 
@@ -61,9 +70,10 @@ export class Sandbox {
 	readonly browser: SandboxBrowser;
 	readonly desktop: SandboxDesktop;
 
-	private constructor(client: Client, info: SandboxInfo) {
+	private constructor(client: Client, info: SandboxInfo, apiBase = '/v1') {
 		this.client = client;
 		this.info = info;
+		this.#apiBase = apiBase;
 		this.files = new SandboxFiles(this);
 		this.pty = new SandboxPty(this);
 		this.browser = new SandboxBrowser(this);
@@ -128,7 +138,7 @@ export class Sandbox {
 	}
 
 	path(suffix = ''): string {
-		return `/v1/vms/${encodeURIComponent(this.id)}${suffix}`;
+		return `${this.#apiBase}/vms/${encodeURIComponent(this.id)}${suffix}`;
 	}
 
 	// 休止, 停止中はGateway経由の要求で自動起動

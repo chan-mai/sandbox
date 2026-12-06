@@ -87,6 +87,8 @@ type CreateOptions struct {
 	IdleTimeout *int
 	// 空で名前なし
 	Name string
+	// 空は所有者なし, 管理者のみ操作可
+	Owner string
 }
 
 const maxIdleTimeout = 7 * 24 * time.Hour
@@ -117,7 +119,7 @@ func validateIdleTimeout(v *int) error {
 
 const maxNameLength = 64
 
-func validateName(name string) error {
+func ValidateName(name string) error {
 	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > maxNameLength {
 		return fmt.Errorf("name must be valid UTF-8 of at most %d characters: %w", maxNameLength, ErrInvalid)
 	}

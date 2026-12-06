@@ -643,13 +643,13 @@ func TestIdleTimeoutOf(t *testing.T) {
 
 func TestValidateName(t *testing.T) {
 	for _, ok := range []string{"", "web server", "開発用", strings.Repeat("a", 64), strings.Repeat("あ", 64)} {
-		if err := validateName(ok); err != nil {
-			t.Errorf("validateName(%q) = %v", ok, err)
+		if err := ValidateName(ok); err != nil {
+			t.Errorf("ValidateName(%q) = %v", ok, err)
 		}
 	}
 	for _, bad := range []string{" a", "a ", "a\nb", "a\x00b", strings.Repeat("a", 65), "\xff"} {
-		if !errors.Is(validateName(bad), ErrInvalid) {
-			t.Errorf("validateName(%q) accepted", bad)
+		if !errors.Is(ValidateName(bad), ErrInvalid) {
+			t.Errorf("ValidateName(%q) accepted", bad)
 		}
 	}
 }
@@ -698,5 +698,34 @@ func TestPIDRunning(t *testing.T) {
 	cmd.Wait()
 	if pidRunning(pid) {
 		t.Error("reaped pid running")
+	}
+}
+
+func TestRenameOwner(t *testing.T) {
+	m := newGenManager(t)
+	for i, owner := range []string{"bob", "alice"} {
+		dir := filepath.Join(m.root, fmt.Sprintf("vm%d", i))
+		os.MkdirAll(dir, 0o755)
+		id := fmt.Sprintf("vm-%08x", i)
+		m.vms[id] = &vmEntry{vm: VM{ID: id, Owner: owner}, dir: dir}
+	}
+	os.MkdirAll(filepath.Join(m.snapsDir(), "snap-00000001"), 0o755)
+	m.snaps["snap-00000001"] = &Snapshot{ID: "snap-00000001", Owner: "bob"}
+	if !m.HasOwner("bob") || m.HasOwner("robert") {
+		t.Fatal("HasOwner before rename")
+	}
+	if err := m.RenameOwner("bob", "robert"); err != nil {
+		t.Fatal(err)
+	}
+	if m.HasOwner("bob") || !m.HasOwner("robert") || m.vms["vm-00000001"].vm.Owner != "alice" {
+		t.Error("owners after rename")
+	}
+	var saved VM
+	if err := readJSON(filepath.Join(m.vms["vm-00000000"].dir, vmFile), &saved); err != nil || saved.Owner != "robert" {
+		t.Errorf("saved vm owner = %q %v", saved.Owner, err)
+	}
+	var snap Snapshot
+	if err := readJSON(filepath.Join(m.snapsDir(), "snap-00000001", snapshotFile), &snap); err != nil || snap.Owner != "robert" {
+		t.Errorf("saved snapshot owner = %q %v", snap.Owner, err)
 	}
 }

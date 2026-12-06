@@ -72,12 +72,12 @@ Playwrightから接続する場合は、`playwright-core`(1.50以上、optional�
 
 ### 環境変数
 
-orchestratorのURLとAPIトークンは以下の環境変数で指定します。
+orchestratorのURLとAPIキーは以下の環境変数で指定します。
 
 | 環境変数 | 説明 |
 | --- | --- |
 | `SANDBOX_API_URL` | orchestratorのURL |
-| `SANDBOX_API_TOKEN` | APIトークン |
+| `SANDBOX_API_TOKEN` | WebUIで発行したAPIキー |
 
 これらの値は、`Client`の引数(`apiURL`、`apiToken`)からも指定できます。
 
@@ -121,6 +121,14 @@ try {
 
 SDKは用途ごとに最小限のスコープを持つアクセストークンを自動発行して使用します(`getURL`は`desktop`、`cdpEndpoint`と`connect`は`cdp`、`exec`などは`agent`)。トークンの有効期限は1時間で、期限の5分前に自動で再発行されます。
 
+adminロールのユーザは、`@chan-mai/sandbox/admin`の`Admin`クラスで全ユーザのVMとスナップショットを操作できます。
+
+```ts
+import { Admin } from '@chan-mai/sandbox/admin';
+
+const vms = await new Admin().vms.list({ owner: 'bob' });
+```
+
 ## orchestratorの起動
 
 ホスト上でorchestratorを起動することで、HTTP API経由でのVM管理が可能になります。対応環境は`x86_64-linux`および`aarch64-linux`です。
@@ -136,7 +144,18 @@ SDKは用途ごとに最小限のスコープを持つアクセストークン�
 
 ### 手順
 
-初回起動時にAPIトークンが自動生成され、`<state-dir>/api-token`(既定: `/var/lib/sandbox/api-token`)にパーミッション`0600`で保存されます。
+#### アカウントの設定
+
+環境変数`SANDBOX_WEBAUTHN_ORIGIN`にWebUIのオリジンを指定します(必須)。
+
+```sh
+sudo SANDBOX_WEBAUTHN_ORIGIN=https://sandbox.example.com \
+  ./orchestrator -image ghcr.io/chan-mai/sandbox-image:<バージョン> -shapes 2x2048,4x8192
+```
+
+ユーザが0人の状態でWebUIを開くと、最初のユーザをadminロールとして登録できます。orchestratorの起動後は最初のユーザを速やかに登録してください。
+
+2人目以降のユーザは、adminロールのユーザがWebUIのUsersのページで作成する招待リンクから登録します。ホスト上では`sudo orchestrator invite -role admin`で招待リンクを発行できます。
 
 #### GitHubのリリースからの取得
 
@@ -176,7 +195,7 @@ orchestratorは起動時に`-image`のイメージを取り込みます。取り
 | `-image` | なし(Nixパッケージでは設定済み) | ゲストのイメージ(ローカルのディレクトリまたはOCI参照)。必須 |
 | `-listen` | `127.0.0.1:7070` | HTTP APIの待ち受けアドレス |
 | `-state-dir` | `/var/lib/sandbox` | VMおよびスナップショットのデータ保存先(btrfs上) |
-| `-token-file` | `<state-dir>/api-token` | APIトークンファイルのパス |
+| `-admin-socket` | `/run/sandbox/admin.sock` | `orchestrator invite`などのホスト上のコマンドが接続するUnixドメインソケット(空文字で無効) |
 | `-shapes` | なし | 既定のshape以外に許可する`<vCPU数>x<メモリMiB>`のカンマ区切り指定 |
 | `-idle-hibernate` | `30m` | 自動休止までの時間(`0`で無効) |
 | `-preview-domain` | `localhost` | プレビュー用ドメイン(空文字で無効) |
@@ -191,10 +210,14 @@ orchestratorのHTTP APIから、VM、スナップショット、アクセスト�
 
 認証方式は以下の2種類です。
 
-- **`/v1/` API**: APIトークンを`Authorization: Bearer`ヘッダで送信します。
-- **VM内サービスへのプロキシおよびプレビュー**: VM単位のアクセストークンを使用します。プロキシ(`/vms/{id}/desktop/`、`/vms/{id}/cdp/`、`/vms/{id}/agent/`)ではAPIトークンも利用できますが、プレビューの認証はアクセストークンのみに限定されます。
+- **`/v1/` API**: WebUIで発行したAPIキーを`Authorization: Bearer`ヘッダで送信します。
+- **VM内サービスへのプロキシおよびプレビュー**: VM単位のアクセストークンを使用します。プロキシのパスは`/vms/{id}/desktop/`、`/vms/{id}/cdp/`、`/vms/{id}/agent/`です。
 
 アクセストークンは`Authorization`ヘッダ、クエリパラメータ`access_token`、Cookieのいずれかで送信します(プレビューではクエリパラメータまたはCookieのみ)。クエリパラメータで認証すると、以降のリクエスト用にCookieが発行されます。
+
+### 所有者とロール
+
+adminロールを含むすべてのユーザについて、`/v1/vms`、`/v1/snapshots`で操作できる対象は自分が作成したVMとスナップショットに限定されます。adminロールのユーザは、`/v1/admin/vms`、`/v1/admin/snapshots`で全ユーザのVMとスナップショットを操作できます。所有者はクエリパラメータ`owner`で指定できます。
 
 ### エンドポイント
 
@@ -217,6 +240,7 @@ orchestratorのHTTP APIから、VM、スナップショット、アクセスト�
 | POST | `/v1/vms/{id}/access` | アクセストークンの発行 |
 | POST | `/v1/vms/{id}/ports/{port}/access` | プレビュー用アクセストークンとURLの発行(`preview`スコープ) |
 | GET | `/v1/images` | イメージの一覧取得 |
+| (各種) | `/v1/admin/vms...`、`/v1/admin/snapshots...` | `/v1/vms`、`/v1/snapshots`の操作を全ユーザのVMとスナップショットに対して実行(adminロール) |
 
 - `POST /v1/vms`: リクエストボディに`name`、`vcpus`、`memory_mib`、`idle_timeout`を指定できます。クエリパラメータ`wait=ready`を付けるとVMの起動完了まで待機してから応答し、`timeout`で待機時間の上限を指定できます。
 - `POST /v1/vms/{id}/access`: クエリパラメータ`ttl`で有効期限(既定: `1h`、最大: `24h`)、`scopes`で付与するスコープ(カンマ区切り、省略時は全スコープ)を指定できます。レスポンスには`token`、`expires_at`、`scopes`に加え、付与されたスコープに応じた`desktop_url`、`cdp_url`、`agent_url`が含まれます。
@@ -278,8 +302,8 @@ orchestrator、Guest Agent、SDKのテストは以下のコマンドで実行し
 cd sdk/typescript && pnpm test
 
 # SDKの結合テスト(起動中のorchestratorが必要)
-SANDBOX_API_URL=http://127.0.0.1:7070 SANDBOX_API_TOKEN=$(sudo cat /var/lib/sandbox/api-token) pnpm run test:integration
-SANDBOX_API_URL=http://127.0.0.1:7070 SANDBOX_API_TOKEN=$(sudo cat /var/lib/sandbox/api-token) pnpm run test:fhs
+SANDBOX_API_URL=http://127.0.0.1:7070 SANDBOX_API_TOKEN=<WebUIで発行したAPIキー> pnpm run test:integration
+SANDBOX_API_URL=http://127.0.0.1:7070 SANDBOX_API_TOKEN=<WebUIで発行したAPIキー> pnpm run test:fhs
 ```
 
-結合テストの実行前には、`-shapes 2x2048`を付けてorchestratorを起動しておく必要があります。また、`test:fhs`の実行にはゲストからのインターネット接続が必要です。
+結合テストの実行前には、`-shapes 2x2048`を付けてorchestratorを起動し、WebUIでAPIキーを発行しておく必要があります。また、`test:fhs`の実行にはゲストからのインターネット接続が必要です。

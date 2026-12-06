@@ -63,6 +63,7 @@ const (
 type VM struct {
 	ID         string    `json:"id"`
 	Name       string    `json:"name,omitempty"`
+	Owner      string    `json:"owner,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	SnapshotID string    `json:"snapshot_id,omitempty"`
 	PID        int       `json:"pid,omitempty"`
@@ -88,6 +89,7 @@ type VMStatus struct {
 type Snapshot struct {
 	ID        string    `json:"id"`
 	VMID      string    `json:"vm_id"`
+	Owner     string    `json:"owner,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	Image     ImageInfo `json:"image"`
 	Shape     Shape     `json:"shape"`
@@ -344,10 +346,10 @@ func (m *Manager) Create(ctx context.Context, o CreateOptions) (VMStatus, error)
 	if err := validateIdleTimeout(o.IdleTimeout); err != nil {
 		return VMStatus{}, err
 	}
-	if err := validateName(o.Name); err != nil {
+	if err := ValidateName(o.Name); err != nil {
 		return VMStatus{}, err
 	}
-	nv := newVM{image: m.current.info, shape: shape, idleTimeout: o.IdleTimeout, name: o.Name}
+	nv := newVM{image: m.current.info, shape: shape, idleTimeout: o.IdleTimeout, name: o.Name, owner: o.Owner}
 	m.baseMu.Lock()
 	base := m.bases[shape.String()]
 	m.baseMu.Unlock()
@@ -409,7 +411,7 @@ func (m *Manager) Restore(ctx context.Context, snapID string, o CreateOptions) (
 	if err := validateIdleTimeout(o.IdleTimeout); err != nil {
 		return VMStatus{}, err
 	}
-	if err := validateName(o.Name); err != nil {
+	if err := ValidateName(o.Name); err != nil {
 		return VMStatus{}, err
 	}
 	m.snapMu.RLock()
@@ -422,7 +424,7 @@ func (m *Manager) Restore(ctx context.Context, snapID string, o CreateOptions) (
 	if err != nil {
 		return VMStatus{}, err
 	}
-	nv := newVM{snapID: snapID, image: snap.Image, shape: snap.Shape, idleTimeout: o.IdleTimeout, name: o.Name}
+	nv := newVM{snapID: snapID, image: snap.Image, shape: snap.Shape, idleTimeout: o.IdleTimeout, name: o.Name, owner: o.Owner}
 	return m.restoreFrom(ctx, filepath.Join(m.snapsDir(), snapID), gen, nv)
 }
 
@@ -433,6 +435,7 @@ type newVM struct {
 	shape       Shape
 	idleTimeout *int
 	name        string
+	owner       string
 }
 
 func (m *Manager) restoreFrom(ctx context.Context, sdir string, gen *generation, nv newVM) (VMStatus, error) {
@@ -518,6 +521,7 @@ func (m *Manager) newVMDir(nv newVM) (*vmEntry, error) {
 	e := &vmEntry{vm: VM{
 		ID:          id,
 		Name:        nv.name,
+		Owner:       nv.owner,
 		CreatedAt:   time.Now().UTC(),
 		SnapshotID:  nv.snapID,
 		BaseBuilder: nv.baseBuilder,
@@ -986,7 +990,7 @@ func (m *Manager) CreateSnapshot(ctx context.Context, id string) (Snapshot, erro
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	snap := Snapshot{ID: newID("snap"), VMID: id, CreatedAt: time.Now().UTC(), Image: e.vm.Image, Shape: e.vm.Shape}
+	snap := Snapshot{ID: newID("snap"), VMID: id, Owner: e.vm.Owner, CreatedAt: time.Now().UTC(), Image: e.vm.Image, Shape: e.vm.Shape}
 	sdir := filepath.Join(m.snapsDir(), snap.ID)
 	m.snapMu.Lock()
 	defer m.snapMu.Unlock()
@@ -1068,6 +1072,65 @@ func (m *Manager) GetSnapshot(id string) (Snapshot, error) {
 		return Snapshot{}, ErrNotFound
 	}
 	return *s, nil
+}
+
+// 削除済みユーザ名の再利用検出用
+func (m *Manager) HasOwner(owner string) bool {
+	m.mu.Lock()
+	entries := make([]*vmEntry, 0, len(m.vms))
+	for _, e := range m.vms {
+		entries = append(entries, e)
+	}
+	m.mu.Unlock()
+	for _, e := range entries {
+		e.mu.Lock()
+		found := e.vm.Owner == owner
+		e.mu.Unlock()
+		if found {
+			return true
+		}
+	}
+	m.snapMu.RLock()
+	defer m.snapMu.RUnlock()
+	for _, s := range m.snaps {
+		if s.Owner == owner {
+			return true
+		}
+	}
+	return false
+}
+
+// ユーザ名変更時の所有者付け替え
+func (m *Manager) RenameOwner(from, to string) error {
+	m.mu.Lock()
+	entries := make([]*vmEntry, 0, len(m.vms))
+	for _, e := range m.vms {
+		entries = append(entries, e)
+	}
+	m.mu.Unlock()
+	for _, e := range entries {
+		e.mu.Lock()
+		var err error
+		if e.vm.Owner == from {
+			e.vm.Owner = to
+			err = writeJSON(filepath.Join(e.dir, vmFile), e.vm)
+		}
+		e.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	m.snapMu.Lock()
+	defer m.snapMu.Unlock()
+	for id, s := range m.snaps {
+		if s.Owner == from {
+			s.Owner = to
+			if err := writeJSON(filepath.Join(m.snapsDir(), id, snapshotFile), s); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (m *Manager) ListSnapshots() []Snapshot {

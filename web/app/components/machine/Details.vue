@@ -7,6 +7,7 @@ const emit = defineEmits<{ delete: [] }>();
 const rows = computed(() => [
 	{ label: 'Name', value: props.vm.name ?? '—' },
 	{ label: 'ID', value: props.vm.id, mono: true },
+	{ label: 'Owner', value: props.vm.owner ?? '—' },
 	{ label: 'Created', value: formatDateTime(props.vm.created_at) },
 	{ label: 'Last active', value: formatDateTime(props.vm.last_active_at) },
 	{ label: 'Auto-hibernate', value: props.vm.idle_timeout === undefined ? 'server default' : formatDuration(props.vm.idle_timeout) },

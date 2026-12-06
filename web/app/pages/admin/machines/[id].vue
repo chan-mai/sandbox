@@ -1,0 +1,3 @@
+<template>
+	<MachineView admin />
+</template>

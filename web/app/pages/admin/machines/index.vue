@@ -1,0 +1,3 @@
+<template>
+	<MachineList admin />
+</template>

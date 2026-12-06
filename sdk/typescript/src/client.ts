@@ -1,7 +1,9 @@
+import type { APIKeyInfo, Principal } from './types.js';
+
 export type ClientOptions = {
 	// orchestratorのURL, 既定値は環境変数SANDBOX_API_URL
 	apiURL?: string;
-	// /v1 APIのトークン, 既定値は環境変数SANDBOX_API_TOKEN
+	// WebUIで発行したAPIキー, 既定値は環境変数SANDBOX_API_TOKEN
 	apiToken?: string;
 	fetch?: typeof globalThis.fetch;
 };
@@ -38,6 +40,19 @@ export class Client {
 	// /v1 API呼び出し, 204時はundefined
 	async api<T>(method: string, path: string, body?: unknown, query?: Record<string, string>): Promise<T> {
 		return this.request<T>(method, this.url(path, query), `Bearer ${this.#apiToken}`, body);
+	}
+
+	async me(): Promise<Principal> {
+		return this.api<Principal>('GET', '/v1/me');
+	}
+
+	// 作成はWebUIのみ
+	async listAPIKeys(): Promise<APIKeyInfo[]> {
+		return this.api<APIKeyInfo[]>('GET', '/v1/api-keys');
+	}
+
+	async deleteAPIKey(id: string): Promise<void> {
+		await this.api<void>('DELETE', `/v1/api-keys/${encodeURIComponent(id)}`);
 	}
 
 	url(path: string, query?: Record<string, string>): string {

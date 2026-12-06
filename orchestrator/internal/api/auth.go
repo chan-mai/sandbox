@@ -4,7 +4,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -23,8 +22,8 @@ const (
 	maxAccessTTL     = 24 * time.Hour
 )
 
+// アクセストークンの署名鍵
 type Auth struct {
-	apiToken  []byte
 	accessKey []byte
 }
 
@@ -49,14 +48,14 @@ func LoadAuth(path string) (*Auth, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	token := strings.TrimSpace(string(data))
-	if len(token) < 32 {
-		return nil, fmt.Errorf("api token in %s is shorter than 32 characters", path)
+	secret := strings.TrimSpace(string(data))
+	if len(secret) < 32 {
+		return nil, fmt.Errorf("access key in %s is shorter than 32 characters", path)
 	}
-	// APIトークン変更時は発行済みアクセストークン失効
-	key := hmac.New(sha256.New, []byte(token))
+	// 鍵ファイル変更時は発行済みアクセストークン失効
+	key := hmac.New(sha256.New, []byte(secret))
 	key.Write([]byte("sandbox access token"))
-	return &Auth{apiToken: []byte(token), accessKey: key.Sum(nil)}, nil
+	return &Auth{accessKey: key.Sum(nil)}, nil
 }
 
 func bearer(r *http.Request) string {
@@ -65,21 +64,6 @@ func bearer(r *http.Request) string {
 		return strings.TrimSpace(t)
 	}
 	return ""
-}
-
-func (a *Auth) isAPIToken(t string) bool {
-	return t != "" && subtle.ConstantTimeCompare([]byte(t), a.apiToken) == 1
-}
-
-func (a *Auth) requireAPI(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !a.isAPIToken(bearer(r)) {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="sandbox"`)
-			writeJSON(w, http.StatusUnauthorized, errorBody("missing or invalid api token"))
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 type Scope uint8

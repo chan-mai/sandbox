@@ -1,0 +1,3 @@
+<template>
+	<SnapshotList admin />
+</template>
