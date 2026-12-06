@@ -137,6 +137,11 @@ jobs:
           df -h /
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32.1.0
+      - uses: cachix/cachix-action@v18.0.0
+        with:
+          name: ${{ vars.CACHIX_CACHE }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          pushFilter: '(-sandbox-image|-microvm-store-disk\.erofs|-compiler-rt-src-.*|-vendor)$'
       - run: nix build --print-build-logs '.#packages.${{ matrix.system }}.image'
       - uses: oras-project/setup-oras@v2.0.4
       - run: oras login ghcr.io -u "${{ github.actor }}" --password-stdin <<< "${{ secrets.GITHUB_TOKEN }}"
