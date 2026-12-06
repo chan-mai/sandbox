@@ -24,7 +24,7 @@
 	},
 	"scripts": {
 		"build": "tsc -p tsconfig.build.json",
-		"prepack": "npm run build",
+		"prepack": "pnpm run build",
 		"typecheck": "tsc --noEmit",
 		"lint": "oxlint",
 		"format": "oxfmt",
@@ -53,5 +53,6 @@
 	},
 	"engines": {
 		"node": ">=26"
-	}
+	},
+	"packageManager": "pnpm@12.9.0"
 }

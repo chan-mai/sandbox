@@ -275,11 +275,11 @@ orchestrator、Guest Agent、SDKのテストは以下のコマンドで実行し
 (cd agent && CGO_ENABLED=0 go test ./...)
 
 # SDKの単体テスト
-cd sdk/typescript && npm test
+cd sdk/typescript && pnpm test
 
 # SDKの結合テスト(起動中のorchestratorが必要)
-SANDBOX_API_URL=http://127.0.0.1:7070 SANDBOX_API_TOKEN=$(sudo cat /var/lib/sandbox/api-token) npm run test:integration
-SANDBOX_API_URL=http://127.0.0.1:7070 SANDBOX_API_TOKEN=$(sudo cat /var/lib/sandbox/api-token) npm run test:fhs
+SANDBOX_API_URL=http://127.0.0.1:7070 SANDBOX_API_TOKEN=$(sudo cat /var/lib/sandbox/api-token) pnpm run test:integration
+SANDBOX_API_URL=http://127.0.0.1:7070 SANDBOX_API_TOKEN=$(sudo cat /var/lib/sandbox/api-token) pnpm run test:fhs
 ```
 
 結合テストの実行前には、`-shapes 2x2048`を付けてorchestratorを起動しておく必要があります。また、`test:fhs`の実行にはゲストからのインターネット接続が必要です。
