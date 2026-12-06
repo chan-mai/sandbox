@@ -54,7 +54,7 @@ export async function vmAccess(id: string, scope: Exclude<AccessScope, 'cdp'>): 
 export async function agentFetch<T>(
 	id: string,
 	path: string,
-	opts: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; query?: Record<string, string> } = {},
+	opts: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; query?: Record<string, string>; body?: BodyInit } = {},
 ): Promise<T> {
 	const a = await vmAccess(id, 'agent');
 	return $fetch<T>(a.path + path, { ...opts, headers: { authorization: `Bearer ${a.token}` } });

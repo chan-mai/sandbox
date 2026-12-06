@@ -131,7 +131,7 @@ async function confirmDelete(): Promise<void> {
 						<TabPanel class="outline-none">
 							<MachinePorts :vm-id="id" />
 						</TabPanel>
-						<TabPanel class="h-full outline-none">
+						<TabPanel class="h-full outline-none" :unmount="false">
 							<MachineFiles v-if="live" :vm-id="id" />
 							<MachineOffline v-else :vm="vm" :busy="isBusy" @action="act"
 								>Files are available while the machine is running.</MachineOffline
