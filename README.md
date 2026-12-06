@@ -95,7 +95,7 @@ try {
 
 	const browser = await sandbox.browser.connect();
 	const page = await browser.newPage();
-	await page.goto('[https://example.com](https://example.com)');
+	await page.goto('https://example.com');
 
 	await sandbox.desktop.click({ x: 400, y: 200 });
 	await sandbox.desktop.press('Ctrl+L');
@@ -278,8 +278,8 @@ orchestrator、Guest Agent、SDKのテストは以下のコマンドで実行し
 cd sdk/typescript && npm test
 
 # SDKの結合テスト(起動中のorchestratorが必要)
-SANDBOX_API_URL=[http://127.0.0.1:7070](http://127.0.0.1:7070) SANDBOX_API_TOKEN=$(sudo cat /var/lib/sandbox/api-token) npm run test:integration
-SANDBOX_API_URL=[http://127.0.0.1:7070](http://127.0.0.1:7070) SANDBOX_API_TOKEN=$(sudo cat /var/lib/sandbox/api-token) npm run test:fhs
+SANDBOX_API_URL=http://127.0.0.1:7070 SANDBOX_API_TOKEN=$(sudo cat /var/lib/sandbox/api-token) npm run test:integration
+SANDBOX_API_URL=http://127.0.0.1:7070 SANDBOX_API_TOKEN=$(sudo cat /var/lib/sandbox/api-token) npm run test:fhs
 ```
 
 結合テストの実行前には、`-shapes 2x2048`を付けてorchestratorを起動しておく必要があります。また、`test:fhs`の実行にはゲストからのインターネット接続が必要です。
