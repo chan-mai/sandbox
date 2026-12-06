@@ -13,7 +13,7 @@
 		"format:check": "oxfmt --check"
 	},
 	"dependencies": {
-		"@chan-mai/sandbox": "^2.1.0",
+		"@chan-mai/sandbox": "^3.0.0",
 		"@headlessui/vue": "^1.7.23",
 		"@iconify-json/lucide": "^1.2.164",
 		"@nuxt/fonts": "^1.2.2",

@@ -167,8 +167,8 @@ importers:
   .:
     dependencies:
       '@chan-mai/sandbox':
-        specifier: ^2.0.0
-        version: 2.0.0
+        specifier: ^3.0.0
+        version: 3.0.0
       '@headlessui/vue':
         specifier: ^1.7.23
         version: 1.7.23(vue@3.5.47(typescript@6.0.3))
@@ -395,8 +395,8 @@ packages:
       oxlint-tsgolint:
         optional: true
 
-  '@chan-mai/sandbox@2.0.0':
-    resolution: {integrity: sha512-W9SlNixA1xVBYEk6tS5L9PmzejcMkUzpirXRIM0zNdIFngrhMqrpJrdSkpGfVZ7vfOtVS1E+7KKHkPnMzuQbYw==}
+  '@chan-mai/sandbox@3.0.0':
+    resolution: {integrity: sha512-t5ZcxEQKZEWlfuCjbDHKrVis3H7GAxKX6lB7pycTlukGNIGWxaHP417OFtx46Z9zxfK4bRBOFGPTzwv83TDSwQ==}
     engines: {node: '>=26'}
     peerDependencies:
       playwright-core: '>=1.50'
@@ -4140,7 +4140,7 @@ snapshots:
       oxfmt: 0.81.0
       oxlint: 1.96.0
 
-  '@chan-mai/sandbox@2.0.0': {}
+  '@chan-mai/sandbox@3.0.0': {}
 
   '@clack/core@1.6.0':
     dependencies:
