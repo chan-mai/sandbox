@@ -34,11 +34,9 @@
 		"oxfmt": "^0.81.0",
 		"oxlint": "^1.96.0",
 		"oxlint-plugin-vize": "0.853.0",
-		"oxlint-tsgolint": "^7.0.2009",
 		"tsrs": "7.1.0-rc.1",
 		"typescript": "^6.0.3",
-		"vize": "0.853.0",
-		"vue-tsc": "^3.4.0"
+		"vize": "0.853.0"
 	},
 	"engines": {
 		"node": ">=26"
