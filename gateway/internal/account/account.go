@@ -16,10 +16,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
+	"github.com/chan-mai/sandbox/gateway/internal/apierr"
 )
 
 type Role string
@@ -47,7 +49,7 @@ var userPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 
 func ValidateUserName(name string) error {
 	if !userPattern.MatchString(name) {
-		return fmt.Errorf("invalid user name %q, use 1-32 of a-z, 0-9, '.', '_', '-' starting with a letter or digit: %w", name, sandbox.ErrInvalid)
+		return fmt.Errorf("invalid user name %q, use 1-32 of a-z, 0-9, '.', '_', '-' starting with a letter or digit: %w", name, apierr.ErrInvalid)
 	}
 	return nil
 }
@@ -56,7 +58,7 @@ func ParseRole(v string) (Role, error) {
 	if r := Role(v); r == RoleAdmin || r == RoleUser {
 		return r, nil
 	}
-	return "", fmt.Errorf("unknown role %q, use admin or user: %w", v, sandbox.ErrInvalid)
+	return "", fmt.Errorf("unknown role %q, use admin or user: %w", v, apierr.ErrInvalid)
 }
 
 type Kind string
@@ -299,7 +301,7 @@ func (s *Store) CreateSession(user string) (token string, expiresAt time.Time, e
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.activeUser(user) == nil {
-		return "", time.Time{}, sandbox.ErrNotFound
+		return "", time.Time{}, apierr.ErrNotFound
 	}
 	id, token, hash := newToken(sessionPrefix)
 	now := s.now().UTC()
@@ -324,7 +326,7 @@ func (s *Store) CreateAPIKey(user, name string, ttl time.Duration) (APIKey, stri
 		return APIKey{}, "", err
 	}
 	if ttl < 0 || ttl > maxAPIKeyTTL {
-		return APIKey{}, "", fmt.Errorf("expiry must be between 0 and %d days: %w", int(maxAPIKeyTTL.Hours()/24), sandbox.ErrInvalid)
+		return APIKey{}, "", fmt.Errorf("expiry must be between 0 and %d days: %w", int(maxAPIKeyTTL.Hours()/24), apierr.ErrInvalid)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -360,7 +362,7 @@ func (s *Store) DeleteAPIKey(user, id string) error {
 	defer s.mu.Unlock()
 	i := slices.IndexFunc(s.data.APIKeys, func(k *storedAPIKey) bool { return k.ID == id && (user == "" || k.User == user) })
 	if i < 0 {
-		return sandbox.ErrNotFound
+		return apierr.ErrNotFound
 	}
 	s.data.APIKeys = slices.Delete(s.data.APIKeys, i, i+1)
 	return s.save()
@@ -393,7 +395,7 @@ func (s *Store) User(name string) (UserInfo, error) {
 	defer s.mu.Unlock()
 	d := s.data.Users[name]
 	if d == nil {
-		return UserInfo{}, sandbox.ErrNotFound
+		return UserInfo{}, apierr.ErrNotFound
 	}
 	return s.userInfo(name, d), nil
 }
@@ -413,7 +415,7 @@ func (s *Store) UpdateUser(name string, u UserUpdate) (UserInfo, error) {
 	defer s.mu.Unlock()
 	d := s.data.Users[name]
 	if d == nil {
-		return UserInfo{}, sandbox.ErrNotFound
+		return UserInfo{}, apierr.ErrNotFound
 	}
 	next := *d
 	if u.Role != nil {
@@ -441,10 +443,10 @@ func (s *Store) RenameUser(from, to string) error {
 	defer s.mu.Unlock()
 	d := s.data.Users[from]
 	if d == nil {
-		return sandbox.ErrNotFound
+		return apierr.ErrNotFound
 	}
 	if s.data.Users[to] != nil {
-		return fmt.Errorf("user %q already exists: %w", to, sandbox.ErrConflict)
+		return fmt.Errorf("user %q already exists: %w", to, apierr.ErrConflict)
 	}
 	delete(s.data.Users, from)
 	s.data.Users[to] = d
@@ -471,7 +473,7 @@ func (s *Store) DeleteUser(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.data.Users[name] == nil {
-		return sandbox.ErrNotFound
+		return apierr.ErrNotFound
 	}
 	if err := s.keepAdmin(name, false); err != nil {
 		return err
@@ -496,7 +498,7 @@ func (s *Store) keepAdmin(name string, stillAdmin bool) error {
 	if d := s.data.Users[name]; d.Role != RoleAdmin || d.Disabled {
 		return nil
 	}
-	return fmt.Errorf("at least one enabled admin is required: %w", sandbox.ErrConflict)
+	return fmt.Errorf("at least one enabled admin is required: %w", apierr.ErrConflict)
 }
 
 // 呼び出し側でs.mu取得済み
@@ -516,7 +518,7 @@ func (s *Store) CreateEnrollment(user string) (string, Enrollment, error) {
 	defer s.mu.Unlock()
 	d := s.data.Users[user]
 	if d == nil {
-		return "", Enrollment{}, fmt.Errorf("user %q does not exist: %w", user, sandbox.ErrNotFound)
+		return "", Enrollment{}, fmt.Errorf("user %q does not exist: %w", user, apierr.ErrNotFound)
 	}
 	return s.addEnrollment(Enrollment{User: user, Role: d.Role})
 }
@@ -577,7 +579,7 @@ func (s *Store) WebAuthnUser(name string) (*User, error) {
 	defer s.mu.Unlock()
 	d := s.activeUser(name)
 	if d == nil {
-		return nil, sandbox.ErrNotFound
+		return nil, apierr.ErrNotFound
 	}
 	return s.webauthnUser(name, d), nil
 }
@@ -590,7 +592,7 @@ func (s *Store) NewUser(name string) (*User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.data.Users[name] != nil {
-		return nil, fmt.Errorf("user %q already exists: %w", name, sandbox.ErrConflict)
+		return nil, fmt.Errorf("user %q already exists: %w", name, apierr.ErrConflict)
 	}
 	b := make([]byte, 32)
 	rand.Read(b)
@@ -613,7 +615,7 @@ func (s *Store) UserByHandle(handle []byte) (*User, error) {
 			return s.webauthnUser(name, d), nil
 		}
 	}
-	return nil, sandbox.ErrNotFound
+	return nil, apierr.ErrNotFound
 }
 
 // enrollment指定時は同時に消費, 招待時はユーザを作成
@@ -627,22 +629,22 @@ func (s *Store) AddPasskey(u *User, name string, cred webauthn.Credential, enrol
 	if enrollmentToken != "" {
 		i := s.enrollmentIndex(enrollmentToken)
 		if i < 0 {
-			return Passkey{}, fmt.Errorf("enrollment link is invalid or expired: %w", sandbox.ErrInvalid)
+			return Passkey{}, fmt.Errorf("enrollment link is invalid or expired: %w", apierr.ErrInvalid)
 		}
 		e := s.data.Enrollments[i]
 		switch {
 		case e.User == "" && s.data.Users[u.Name] != nil:
-			return Passkey{}, fmt.Errorf("user %q already exists: %w", u.Name, sandbox.ErrConflict)
+			return Passkey{}, fmt.Errorf("user %q already exists: %w", u.Name, apierr.ErrConflict)
 		case e.User == "":
 			d = &userData{Role: e.Role, CreatedAt: s.now().UTC(), Handle: u.handle}
 			s.data.Users[u.Name] = d
 		case e.User != u.Name:
-			return Passkey{}, fmt.Errorf("enrollment link is invalid or expired: %w", sandbox.ErrInvalid)
+			return Passkey{}, fmt.Errorf("enrollment link is invalid or expired: %w", apierr.ErrInvalid)
 		}
 		s.data.Enrollments = slices.Delete(s.data.Enrollments, i, i+1)
 	}
 	if d == nil {
-		return Passkey{}, sandbox.ErrNotFound
+		return Passkey{}, apierr.ErrNotFound
 	}
 	return s.appendPasskey(d, name, cred)
 }
@@ -661,7 +663,7 @@ func (s *Store) CreateFirstUser(u *User, name string, cred webauthn.Credential) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.data.Users) > 0 {
-		return Passkey{}, fmt.Errorf("the first user is already registered, ask an admin for an invitation: %w", sandbox.ErrConflict)
+		return Passkey{}, fmt.Errorf("the first user is already registered, ask an admin for an invitation: %w", apierr.ErrConflict)
 	}
 	d := &userData{Role: RoleAdmin, CreatedAt: s.now().UTC(), Handle: u.handle}
 	s.data.Users[u.Name] = d
@@ -686,7 +688,7 @@ func (s *Store) UsePasskey(user string, cred webauthn.Credential) error {
 	defer s.mu.Unlock()
 	d := s.data.Users[user]
 	if d == nil {
-		return sandbox.ErrNotFound
+		return apierr.ErrNotFound
 	}
 	id := base64.RawURLEncoding.EncodeToString(cred.ID)
 	for _, p := range d.Passkeys {
@@ -698,7 +700,7 @@ func (s *Store) UsePasskey(user string, cred webauthn.Credential) error {
 			return s.save()
 		}
 	}
-	return sandbox.ErrNotFound
+	return apierr.ErrNotFound
 }
 
 func (s *Store) ListPasskeys(user string) []Passkey {
@@ -719,14 +721,14 @@ func (s *Store) DeletePasskey(user, id string, keepLast bool) error {
 	defer s.mu.Unlock()
 	d := s.data.Users[user]
 	if d == nil {
-		return sandbox.ErrNotFound
+		return apierr.ErrNotFound
 	}
 	i := slices.IndexFunc(d.Passkeys, func(p *storedPasskey) bool { return p.ID == id })
 	if i < 0 {
-		return sandbox.ErrNotFound
+		return apierr.ErrNotFound
 	}
 	if keepLast && len(d.Passkeys) == 1 {
-		return fmt.Errorf("cannot delete the last passkey: %w", sandbox.ErrConflict)
+		return fmt.Errorf("cannot delete the last passkey: %w", apierr.ErrConflict)
 	}
 	d.Passkeys = slices.Delete(d.Passkeys, i, i+1)
 	return s.save()
@@ -734,7 +736,23 @@ func (s *Store) DeletePasskey(user, id string, keepLast bool) error {
 
 func validateLabel(name string) error {
 	if name == "" {
-		return fmt.Errorf("name is required: %w", sandbox.ErrInvalid)
+		return fmt.Errorf("name is required: %w", apierr.ErrInvalid)
 	}
-	return sandbox.ValidateName(name)
+	return ValidateLabel(name)
+}
+
+const maxLabelLength = 64
+
+// VM名, APIキー名, パスキー名共通
+func ValidateLabel(name string) error {
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > maxLabelLength {
+		return fmt.Errorf("name must be valid UTF-8 of at most %d characters: %w", maxLabelLength, apierr.ErrInvalid)
+	}
+	if strings.TrimSpace(name) != name {
+		return fmt.Errorf("name must not have leading or trailing whitespace: %w", apierr.ErrInvalid)
+	}
+	if strings.ContainsFunc(name, unicode.IsControl) {
+		return fmt.Errorf("name must not contain control characters: %w", apierr.ErrInvalid)
+	}
+	return nil
 }

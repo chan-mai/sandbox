@@ -11,7 +11,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
+	"github.com/chan-mai/sandbox/gateway/internal/apierr"
 )
 
 func TestParse(t *testing.T) {
@@ -21,14 +21,14 @@ func TestParse(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"", "Alice", "a b", ".a", "-a", "a:b", "abcdefghijabcdefghijabcdefghijabc"} {
-		if err := ValidateUserName(bad); !errors.Is(err, sandbox.ErrInvalid) {
+		if err := ValidateUserName(bad); !errors.Is(err, apierr.ErrInvalid) {
 			t.Errorf("%q: %v", bad, err)
 		}
 	}
 	if r, err := ParseRole("admin"); err != nil || r != RoleAdmin {
 		t.Errorf("ParseRole(admin) = %q %v", r, err)
 	}
-	if _, err := ParseRole("root"); !errors.Is(err, sandbox.ErrInvalid) {
+	if _, err := ParseRole("root"); !errors.Is(err, apierr.ErrInvalid) {
 		t.Errorf("ParseRole(root): %v", err)
 	}
 }
@@ -132,7 +132,7 @@ func TestAuthenticate(t *testing.T) {
 	if _, ok := s.Authenticate(session); ok {
 		t.Error("session of disabled user accepted")
 	}
-	if _, _, err := s.CreateSession("bob"); !errors.Is(err, sandbox.ErrNotFound) {
+	if _, _, err := s.CreateSession("bob"); !errors.Is(err, apierr.ErrNotFound) {
 		t.Errorf("CreateSession for disabled user: %v", err)
 	}
 	disabled = false
@@ -158,18 +158,18 @@ func TestAPIKeyOwnership(t *testing.T) {
 	if got := s.ListAPIKeys(""); len(got) != 2 {
 		t.Errorf("ListAPIKeys() = %+v", got)
 	}
-	if err := s.DeleteAPIKey("alice", k.ID); !errors.Is(err, sandbox.ErrNotFound) {
+	if err := s.DeleteAPIKey("alice", k.ID); !errors.Is(err, apierr.ErrNotFound) {
 		t.Errorf("delete other's key: %v", err)
 	}
 	if err := s.DeleteAPIKey("", k.ID); err != nil {
 		t.Errorf("admin delete: %v", err)
 	}
 	for _, name := range []string{"", " x", "a\nb"} {
-		if _, _, err := s.CreateAPIKey("bob", name, 0); !errors.Is(err, sandbox.ErrInvalid) {
+		if _, _, err := s.CreateAPIKey("bob", name, 0); !errors.Is(err, apierr.ErrInvalid) {
 			t.Errorf("name %q: %v", name, err)
 		}
 	}
-	if _, _, err := s.CreateAPIKey("bob", "x", 400*24*time.Hour); !errors.Is(err, sandbox.ErrInvalid) {
+	if _, _, err := s.CreateAPIKey("bob", "x", 400*24*time.Hour); !errors.Is(err, apierr.ErrInvalid) {
 		t.Errorf("long ttl: %v", err)
 	}
 }
@@ -178,7 +178,7 @@ func TestInvitation(t *testing.T) {
 	s, _ := openStore(t)
 	now := time.Unix(1_800_000_000, 0)
 	s.now = func() time.Time { return now }
-	if _, _, err := s.CreateInvitation("root"); !errors.Is(err, sandbox.ErrInvalid) {
+	if _, _, err := s.CreateInvitation("root"); !errors.Is(err, apierr.ErrInvalid) {
 		t.Errorf("invitation with unknown role: %v", err)
 	}
 	token, inv, err := s.CreateInvitation(RoleAdmin)
@@ -188,7 +188,7 @@ func TestInvitation(t *testing.T) {
 	if e, ok := s.Enrollment(token); !ok || e.User != "" || e.Role != RoleAdmin {
 		t.Errorf("Enrollment = %+v %v", e, ok)
 	}
-	if _, err := s.NewUser("Bad Name"); !errors.Is(err, sandbox.ErrInvalid) {
+	if _, err := s.NewUser("Bad Name"); !errors.Is(err, apierr.ErrInvalid) {
 		t.Errorf("NewUser invalid: %v", err)
 	}
 	u, err := s.NewUser("alice")
@@ -205,10 +205,10 @@ func TestInvitation(t *testing.T) {
 	if got := s.Users(); len(got) != 1 || got[0].Name != "alice" || got[0].Role != RoleAdmin || got[0].Passkeys != 1 || got[0].CreatedAt.IsZero() {
 		t.Errorf("Users = %+v", got)
 	}
-	if _, err := s.AddPasskey(NewUserWithHandle("carol", u.WebAuthnID()), "x", webauthn.Credential{ID: []byte{2}}, token); !errors.Is(err, sandbox.ErrInvalid) {
+	if _, err := s.AddPasskey(NewUserWithHandle("carol", u.WebAuthnID()), "x", webauthn.Credential{ID: []byte{2}}, token); !errors.Is(err, apierr.ErrInvalid) {
 		t.Errorf("invitation reused: %v", err)
 	}
-	if _, err := s.NewUser("alice"); !errors.Is(err, sandbox.ErrConflict) {
+	if _, err := s.NewUser("alice"); !errors.Is(err, apierr.ErrConflict) {
 		t.Errorf("NewUser existing: %v", err)
 	}
 	// 同名の同時登録は後着が失敗
@@ -219,7 +219,7 @@ func TestInvitation(t *testing.T) {
 	if _, err := s.AddPasskey(b1, "pk", webauthn.Credential{ID: []byte{3}}, t1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddPasskey(b2, "pk", webauthn.Credential{ID: []byte{4}}, t2); !errors.Is(err, sandbox.ErrConflict) {
+	if _, err := s.AddPasskey(b2, "pk", webauthn.Credential{ID: []byte{4}}, t2); !errors.Is(err, apierr.ErrConflict) {
 		t.Errorf("duplicate name: %v", err)
 	}
 	if _, ok := s.Enrollment(t2); !ok {
@@ -237,7 +237,7 @@ func TestEnrollmentAndPasskeys(t *testing.T) {
 	s.now = func() time.Time { return now }
 	addUser(t, s, "alice", RoleAdmin)
 	bob := addUser(t, s, "bob", RoleUser)
-	if _, _, err := s.CreateEnrollment("mallory"); !errors.Is(err, sandbox.ErrNotFound) {
+	if _, _, err := s.CreateEnrollment("mallory"); !errors.Is(err, apierr.ErrNotFound) {
 		t.Errorf("enrollment for unknown user: %v", err)
 	}
 	token, _, err := s.CreateEnrollment("bob")
@@ -253,14 +253,14 @@ func TestEnrollmentAndPasskeys(t *testing.T) {
 	}
 	alice, _ := s.WebAuthnUser("alice")
 	cred := webauthn.Credential{ID: []byte{11}}
-	if _, err := s.AddPasskey(alice, "x", cred, token); !errors.Is(err, sandbox.ErrInvalid) {
+	if _, err := s.AddPasskey(alice, "x", cred, token); !errors.Is(err, apierr.ErrInvalid) {
 		t.Errorf("enrollment used for another user: %v", err)
 	}
 	pk, err := s.AddPasskey(u, "laptop", cred, token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddPasskey(u, "again", webauthn.Credential{ID: []byte{12}}, token); !errors.Is(err, sandbox.ErrInvalid) {
+	if _, err := s.AddPasskey(u, "again", webauthn.Credential{ID: []byte{12}}, token); !errors.Is(err, apierr.ErrInvalid) {
 		t.Errorf("enrollment reused: %v", err)
 	}
 	if got, err := s.UserByHandle(u.WebAuthnID()); err != nil || got.Name != "bob" || len(got.WebAuthnCredentials()) != 2 {
@@ -277,7 +277,7 @@ func TestEnrollmentAndPasskeys(t *testing.T) {
 		t.Error(err)
 	}
 	last := s.ListPasskeys("bob")[0]
-	if err := s.DeletePasskey("bob", last.ID, true); !errors.Is(err, sandbox.ErrConflict) {
+	if err := s.DeletePasskey("bob", last.ID, true); !errors.Is(err, apierr.ErrConflict) {
 		t.Errorf("delete last passkey: %v", err)
 	}
 
@@ -306,17 +306,17 @@ func TestUserManagement(t *testing.T) {
 	s.CreateEnrollment("bob")
 
 	user, disabled := RoleUser, true
-	if _, err := s.UpdateUser("alice", UserUpdate{Role: &user}); !errors.Is(err, sandbox.ErrConflict) {
+	if _, err := s.UpdateUser("alice", UserUpdate{Role: &user}); !errors.Is(err, apierr.ErrConflict) {
 		t.Errorf("demote last admin: %v", err)
 	}
-	if _, err := s.UpdateUser("alice", UserUpdate{Disabled: &disabled}); !errors.Is(err, sandbox.ErrConflict) {
+	if _, err := s.UpdateUser("alice", UserUpdate{Disabled: &disabled}); !errors.Is(err, apierr.ErrConflict) {
 		t.Errorf("disable last admin: %v", err)
 	}
-	if err := s.DeleteUser("alice"); !errors.Is(err, sandbox.ErrConflict) {
+	if err := s.DeleteUser("alice"); !errors.Is(err, apierr.ErrConflict) {
 		t.Errorf("delete last admin: %v", err)
 	}
 	root := Role("root")
-	if _, err := s.UpdateUser("bob", UserUpdate{Role: &root}); !errors.Is(err, sandbox.ErrInvalid) {
+	if _, err := s.UpdateUser("bob", UserUpdate{Role: &root}); !errors.Is(err, apierr.ErrInvalid) {
 		t.Errorf("unknown role: %v", err)
 	}
 	admin := RoleAdmin
@@ -326,16 +326,16 @@ func TestUserManagement(t *testing.T) {
 	if u, err := s.UpdateUser("alice", UserUpdate{Role: &user, Disabled: &disabled}); err != nil || u.Role != RoleUser || !u.Disabled {
 		t.Errorf("demote alice = %+v %v", u, err)
 	}
-	if _, err := s.UpdateUser("mallory", UserUpdate{Role: &user}); !errors.Is(err, sandbox.ErrNotFound) {
+	if _, err := s.UpdateUser("mallory", UserUpdate{Role: &user}); !errors.Is(err, apierr.ErrNotFound) {
 		t.Errorf("update unknown: %v", err)
 	}
 	if err := s.DeleteUser("alice"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.User("alice"); !errors.Is(err, sandbox.ErrNotFound) {
+	if _, err := s.User("alice"); !errors.Is(err, apierr.ErrNotFound) {
 		t.Errorf("deleted user: %v", err)
 	}
-	if err := s.DeleteUser("bob"); !errors.Is(err, sandbox.ErrConflict) {
+	if err := s.DeleteUser("bob"); !errors.Is(err, apierr.ErrConflict) {
 		t.Errorf("delete remaining admin: %v", err)
 	}
 
@@ -374,7 +374,7 @@ func TestCreateFirstUser(t *testing.T) {
 	if u, err := s.User("alice"); err != nil || u.Role != RoleAdmin || u.Passkeys != 1 {
 		t.Errorf("first user = %+v %v", u, err)
 	}
-	if _, err := s.CreateFirstUser(b, "pk", webauthn.Credential{ID: []byte{2}}); !errors.Is(err, sandbox.ErrConflict) {
+	if _, err := s.CreateFirstUser(b, "pk", webauthn.Credential{ID: []byte{2}}); !errors.Is(err, apierr.ErrConflict) {
 		t.Errorf("second first user: %v", err)
 	}
 	if !s.HasUsers() {
@@ -389,13 +389,13 @@ func TestRenameUser(t *testing.T) {
 	_, key, _ := s.CreateAPIKey("bob", "ci", 0)
 	session, _, _ := s.CreateSession("bob")
 	enroll, _, _ := s.CreateEnrollment("bob")
-	if err := s.RenameUser("bob", "alice"); !errors.Is(err, sandbox.ErrConflict) {
+	if err := s.RenameUser("bob", "alice"); !errors.Is(err, apierr.ErrConflict) {
 		t.Errorf("rename to existing: %v", err)
 	}
-	if err := s.RenameUser("bob", "Bad"); !errors.Is(err, sandbox.ErrInvalid) {
+	if err := s.RenameUser("bob", "Bad"); !errors.Is(err, apierr.ErrInvalid) {
 		t.Errorf("rename to invalid: %v", err)
 	}
-	if err := s.RenameUser("mallory", "x"); !errors.Is(err, sandbox.ErrNotFound) {
+	if err := s.RenameUser("mallory", "x"); !errors.Is(err, apierr.ErrNotFound) {
 		t.Errorf("rename unknown: %v", err)
 	}
 	if err := s.RenameUser("bob", "robert"); err != nil {
@@ -412,7 +412,7 @@ func TestRenameUser(t *testing.T) {
 	if got, err := s.UserByHandle(u.WebAuthnID()); err != nil || got.Name != "robert" {
 		t.Errorf("UserByHandle after rename: %+v %v", got, err)
 	}
-	if _, err := s.User("bob"); !errors.Is(err, sandbox.ErrNotFound) {
+	if _, err := s.User("bob"); !errors.Is(err, apierr.ErrNotFound) {
 		t.Errorf("old name: %v", err)
 	}
 }

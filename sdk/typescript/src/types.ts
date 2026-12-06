@@ -22,6 +22,7 @@ export type SandboxInfo = {
 	name?: string;
 	// 作成したユーザ名
 	owner?: string;
+	node?: string;
 	created_at: string;
 	snapshot_id?: string;
 	state: SandboxState;
@@ -36,6 +37,7 @@ export type SnapshotInfo = {
 	id: string;
 	vm_id: string;
 	owner?: string;
+	node?: string;
 	created_at: string;
 	shape: Shape;
 	image: ImageInfo;
@@ -162,4 +164,31 @@ export type UserInfo = {
 	created_at: string;
 	passkeys: number;
 	api_keys: number;
+};
+
+export type NodeStatus = 'pending' | 'online' | 'offline';
+
+export type NodeCapacity = {
+	vcpus: number;
+	vcpus_allocated: number;
+	memory_mib: number;
+	memory_free_mib: number;
+	shapes: Shape[];
+	vms: number;
+	snapshots: number;
+};
+
+// GET /v1/admin/nodesの要素
+export type NodeInfo = {
+	id: string;
+	name: string;
+	created_at: string;
+	// pendingは未参加
+	status: NodeStatus;
+	connected_at?: string;
+	last_seen_at?: string;
+	address?: string;
+	cert_expires_at?: string;
+	version?: string;
+	capacity?: NodeCapacity;
 };

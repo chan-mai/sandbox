@@ -1,0 +1,183 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chan-mai/sandbox/gateway/internal/apierr"
+	"github.com/chan-mai/sandbox/gateway/internal/cluster"
+)
+
+type fakeBackend struct {
+	vms     map[string]cluster.VM
+	created []cluster.CreateRequest
+	renamed [][2]string
+	nodes   []cluster.NodeView
+}
+
+func newFakeBackend() *fakeBackend {
+	return &fakeBackend{vms: map[string]cluster.VM{}}
+}
+
+func (f *fakeBackend) ListVMs(context.Context) []cluster.VM {
+	out := []cluster.VM{}
+	for _, v := range f.vms {
+		out = append(out, v)
+	}
+	return out
+}
+
+func (f *fakeBackend) GetVM(_ context.Context, id string, _ bool) (cluster.VM, error) {
+	v, ok := f.vms[id]
+	if !ok {
+		return cluster.VM{}, apierr.ErrNotFound
+	}
+	return v, nil
+}
+
+func (f *fakeBackend) CreateVM(_ context.Context, req cluster.CreateRequest, _ url.Values) (cluster.VM, error) {
+	f.created = append(f.created, req)
+	v := cluster.VM{ID: "vm-000000ff", Owner: req.Owner, Name: req.Name, Node: "n1", State: "running"}
+	f.vms[v.ID] = v
+	return v, nil
+}
+
+func (f *fakeBackend) Restore(context.Context, string, cluster.CreateRequest, url.Values) (cluster.VM, error) {
+	return cluster.VM{}, errors.New("not implemented")
+}
+
+func (f *fakeBackend) VMAction(_ context.Context, id, action string, _ url.Values) (cluster.VM, error) {
+	v := f.vms[id]
+	v.State = action
+	return v, nil
+}
+
+func (f *fakeBackend) DeleteVM(_ context.Context, id string) error {
+	delete(f.vms, id)
+	return nil
+}
+
+func (f *fakeBackend) CreateSnapshot(context.Context, string) (cluster.Snapshot, error) {
+	return cluster.Snapshot{}, errors.New("not implemented")
+}
+func (f *fakeBackend) ListSnapshots(context.Context) []cluster.Snapshot { return nil }
+func (f *fakeBackend) GetSnapshot(context.Context, string) (cluster.Snapshot, error) {
+	return cluster.Snapshot{}, apierr.ErrNotFound
+}
+func (f *fakeBackend) DeleteSnapshot(context.Context, string) error { return nil }
+func (f *fakeBackend) Images(context.Context) []map[string]any  { return nil }
+func (f *fakeBackend) DialVM(context.Context, string, string, int) (net.Conn, error) {
+	return nil, &cluster.StatusError{Code: http.StatusServiceUnavailable, Message: "vm is starting, retry later", RetryAfter: "5"}
+}
+
+func (f *fakeBackend) HasOwner(owner string) bool {
+	for _, v := range f.vms {
+		if v.Owner == owner {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeBackend) RenameOwner(_ context.Context, from, to string) error {
+	f.renamed = append(f.renamed, [2]string{from, to})
+	return nil
+}
+
+func (f *fakeBackend) Nodes() []cluster.NodeView { return f.nodes }
+func (f *fakeBackend) AddNode(name string) (cluster.AddedNode, error) {
+	if err := cluster.ValidateNodeName(name); err != nil {
+		return cluster.AddedNode{}, err
+	}
+	n := cluster.NodeView{ID: "node-00000001", Name: name, Status: cluster.StatusPending}
+	f.nodes = append(f.nodes, n)
+	return cluster.AddedNode{NodeView: n, Join: cluster.JoinToken{Token: "sbj_x.y", Command: "sudo orchestrator join gw:7443 sbj_x.y"}}, nil
+}
+func (f *fakeBackend) JoinToken(string) (cluster.JoinToken, error) { return cluster.JoinToken{}, nil }
+func (f *fakeBackend) DeleteNode(string) error                     { return nil }
+
+func TestVMOwnership(t *testing.T) {
+	s, st := newAccountServer(t)
+	fb := s.b.(*fakeBackend)
+	fb.vms["vm-00000001"] = cluster.VM{ID: "vm-00000001", Owner: "alice", Node: "n1"}
+	fb.vms["vm-00000002"] = cluster.VM{ID: "vm-00000002", Owner: "bob", Node: "n2"}
+	alice, _, _ := st.CreateSession("alice")
+	_, bobKey, _ := st.CreateAPIKey("bob", "ci", 0)
+	h := s.Handler()
+	call := func(method, path, token, body string) (int, string) {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	if code, body := call("GET", "/v1/vms", bobKey, ""); code != 200 || strings.Contains(body, "vm-00000001") || !strings.Contains(body, `"node": "n2"`) {
+		t.Errorf("bob list: %d %s", code, body)
+	}
+	if code, _ := call("GET", "/v1/vms/vm-00000001", bobKey, ""); code != 404 {
+		t.Errorf("bob get alice vm: %d", code)
+	}
+	if code, _ := call("POST", "/v1/vms/vm-00000001/stop", bobKey, ""); code != 404 {
+		t.Errorf("bob stop alice vm: %d", code)
+	}
+	if code, _ := call("GET", "/v1/admin/vms", bobKey, ""); code != 403 {
+		t.Errorf("bob admin list: %d", code)
+	}
+	if code, body := call("GET", "/v1/admin/vms?node=n2", alice, ""); code != 200 || !strings.Contains(body, "vm-00000002") || strings.Contains(body, "vm-00000001") {
+		t.Errorf("admin list by node: %d %s", code, body)
+	}
+	if code, _ := call("POST", "/v1/vms", bobKey, `{"name":"x","vcpus":2}`); code != 201 || fb.created[0].Owner != "bob" || *fb.created[0].VCPUs != 2 {
+		t.Errorf("create: %d %+v", code, fb.created)
+	}
+	if code, _ := call("POST", "/v1/vms", bobKey, `{"owner":"alice"}`); code != 400 {
+		t.Errorf("create with owner field: %d", code)
+	}
+	if code, _ := call("POST", "/v1/admin/nodes", bobKey, `{"name":"n3"}`); code != 403 {
+		t.Errorf("non-admin add node: %d", code)
+	}
+	_, aliceKey, _ := st.CreateAPIKey("alice", "ci", 0)
+	if code, _ := call("POST", "/v1/admin/nodes", aliceKey, `{"name":"n3"}`); code != 403 {
+		t.Errorf("admin api key add node: %d", code)
+	}
+	if code, body := call("POST", "/v1/admin/nodes", alice, `{"name":"n3"}`); code != 201 || !strings.Contains(body, "orchestrator join") {
+		t.Errorf("admin add node: %d %s", code, body)
+	}
+	if code, _ := call("POST", "/v1/admin/nodes", alice, `{"name":"Bad Name"}`); code != 400 {
+		t.Errorf("invalid node name: %d", code)
+	}
+	if code, body := call("GET", "/v1/admin/nodes", alice, ""); code != 200 || !strings.Contains(body, `"n3"`) {
+		t.Errorf("list nodes: %d %s", code, body)
+	}
+}
+
+func TestProxyRelaysNodeStatus(t *testing.T) {
+	s, _ := newAccountServer(t)
+	token, _ := s.auth.IssueAccess("vm-00000001", ScopeAgent, time.Minute, time.Now())
+	r := httptest.NewRequest("GET", "/vms/vm-00000001/agent/health", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "5" {
+		t.Errorf("proxy status: %d retry-after=%q %s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+	}
+}
+
+func TestRenameFollowsAllNodes(t *testing.T) {
+	s, st := newAccountServer(t)
+	fb := s.b.(*fakeBackend)
+	session, _, _ := st.CreateSession("bob")
+	r := httptest.NewRequest("PATCH", "/v1/me", strings.NewReader(`{"name":"bobby"}`))
+	r.Header.Set("Authorization", "Bearer "+session)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != 200 || len(fb.renamed) != 1 || fb.renamed[0] != [2]string{"bob", "bobby"} {
+		t.Errorf("rename: %d %v", w.Code, fb.renamed)
+	}
+}

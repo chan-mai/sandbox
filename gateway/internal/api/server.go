@@ -6,24 +6,56 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
-	"github.com/chan-mai/sandbox/orchestrator/internal/account"
-	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
+	"github.com/chan-mai/sandbox/gateway/internal/account"
+	"github.com/chan-mai/sandbox/gateway/internal/apierr"
+	"github.com/chan-mai/sandbox/gateway/internal/cluster"
 )
 
-const defaultReadyTimeout = 120 * time.Second
+// ゲストのvsockポート
+const (
+	CDPPort     = 9222
+	DesktopPort = 8080
+	AgentPort   = 10001
+)
+
+const (
+	dialVsock = "vsock"
+	dialTCP   = "tcp"
+)
+
+type Backend interface {
+	ListVMs(ctx context.Context) []cluster.VM
+	GetVM(ctx context.Context, id string, probe bool) (cluster.VM, error)
+	CreateVM(ctx context.Context, req cluster.CreateRequest, q url.Values) (cluster.VM, error)
+	Restore(ctx context.Context, snapID string, req cluster.CreateRequest, q url.Values) (cluster.VM, error)
+	VMAction(ctx context.Context, id, action string, q url.Values) (cluster.VM, error)
+	DeleteVM(ctx context.Context, id string) error
+	CreateSnapshot(ctx context.Context, vmID string) (cluster.Snapshot, error)
+	ListSnapshots(ctx context.Context) []cluster.Snapshot
+	GetSnapshot(ctx context.Context, id string) (cluster.Snapshot, error)
+	DeleteSnapshot(ctx context.Context, id string) error
+	Images(ctx context.Context) []map[string]any
+	DialVM(ctx context.Context, vmID, transport string, port int) (net.Conn, error)
+	HasOwner(owner string) bool
+	RenameOwner(ctx context.Context, from, to string) error
+	Nodes() []cluster.NodeView
+	AddNode(name string) (cluster.AddedNode, error)
+	JoinToken(id string) (cluster.JoinToken, error)
+	DeleteNode(id string) error
+}
 
 type Server struct {
-	m        *sandbox.Manager
+	b        Backend
 	auth     *Auth
 	accounts *account.Store
 	passkeys *passkeys
-	// 削除済みユーザのVM, スナップショット残存判定
-	ownerInUse func(string) bool
-	log        *slog.Logger
+	log      *slog.Logger
 	// 空でポートのプレビュー無効
 	previewDomain string
 }
@@ -34,17 +66,12 @@ type Options struct {
 	PreviewDomain string
 }
 
-func New(m *sandbox.Manager, auth *Auth, accounts *account.Store, log *slog.Logger, opts Options) (*Server, error) {
+func New(b Backend, auth *Auth, accounts *account.Store, log *slog.Logger, opts Options) (*Server, error) {
 	pk, err := newPasskeys(opts.WebAuthnOrigin)
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{m: m, auth: auth, accounts: accounts, passkeys: pk, log: log, previewDomain: strings.ToLower(strings.Trim(opts.PreviewDomain, "."))}
-	s.ownerInUse = func(string) bool { return false }
-	if m != nil {
-		s.ownerInUse = m.HasOwner
-	}
-	return s, nil
+	return &Server{b: b, auth: auth, accounts: accounts, passkeys: pk, log: log, previewDomain: strings.ToLower(strings.Trim(opts.PreviewDomain, "."))}, nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -76,7 +103,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/vms", user(s.createVM))
 	mux.Handle("POST /v1/snapshots/{id}/restore", user(s.restoreSnapshot))
 	mux.Handle("GET /v1/images", user(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, s.m.ListImages())
+		writeJSON(w, http.StatusOK, s.b.Images(r.Context()))
 	}))
 	s.resourceRoutes(mux, "/v1", user, false)
 
@@ -91,11 +118,15 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /v1/admin/users/{name}/passkeys/{id}", admin(s.deletePasskey(true)))
 	mux.Handle("GET /v1/admin/api-keys", admin(s.listAPIKeys(true)))
 	mux.Handle("DELETE /v1/admin/api-keys/{id}", admin(s.deleteAPIKey(true)))
+	mux.Handle("GET /v1/admin/nodes", admin(s.listNodes))
+	mux.Handle("POST /v1/admin/nodes", adminSession(s.addNode))
+	mux.Handle("POST /v1/admin/nodes/{id}/join-token", adminSession(s.createJoinToken))
+	mux.Handle("DELETE /v1/admin/nodes/{id}", adminSession(s.deleteNode))
 
 	// 認証はVM, スコープ単位のアクセストークン
-	mux.HandleFunc("/vms/{id}/desktop/", s.proxyVM("desktop", ScopeDesktop, sandbox.DesktopPort))
-	mux.HandleFunc("/vms/{id}/cdp/", s.proxyVM("cdp", ScopeCDP, sandbox.CDPPort))
-	mux.HandleFunc("/vms/{id}/agent/", s.proxyVM("agent", ScopeAgent, sandbox.AgentPort))
+	mux.HandleFunc("/vms/{id}/desktop/", s.proxyVM("desktop", ScopeDesktop, DesktopPort))
+	mux.HandleFunc("/vms/{id}/cdp/", s.proxyVM("cdp", ScopeCDP, CDPPort))
+	mux.HandleFunc("/vms/{id}/agent/", s.proxyVM("agent", ScopeAgent, AgentPort))
 	return s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if id, port, ok := s.previewTarget(r.Host); ok {
 			s.proxyPreview(w, r, id, port)
@@ -110,11 +141,9 @@ func (s *Server) resourceRoutes(mux *http.ServeMux, prefix string, wrap func(htt
 	mux.Handle("GET "+prefix+"/vms", wrap(s.listVMs(admin)))
 	mux.Handle("GET "+prefix+"/vms/{id}", wrap(s.getVM(admin)))
 	mux.Handle("DELETE "+prefix+"/vms/{id}", wrap(s.deleteVM(admin)))
-	mux.Handle("POST "+prefix+"/vms/{id}/start", wrap(s.startVM(admin)))
-	mux.Handle("POST "+prefix+"/vms/{id}/stop", wrap(s.vmAction(admin, s.m.Stop)))
-	mux.Handle("POST "+prefix+"/vms/{id}/pause", wrap(s.vmAction(admin, s.m.Pause)))
-	mux.Handle("POST "+prefix+"/vms/{id}/resume", wrap(s.vmAction(admin, s.m.Resume)))
-	mux.Handle("POST "+prefix+"/vms/{id}/hibernate", wrap(s.vmAction(admin, s.m.Hibernate)))
+	for _, action := range []string{"start", "stop", "pause", "resume", "hibernate"} {
+		mux.Handle("POST "+prefix+"/vms/{id}/"+action, wrap(s.vmAction(admin, action)))
+	}
 	mux.Handle("POST "+prefix+"/vms/{id}/access", wrap(s.createAccess(admin)))
 	mux.Handle("POST "+prefix+"/vms/{id}/ports/{port}/access", wrap(s.createPortAccess(admin)))
 	mux.Handle("POST "+prefix+"/vms/{id}/snapshots", wrap(s.createSnapshot(admin)))
@@ -124,29 +153,29 @@ func (s *Server) resourceRoutes(mux *http.ServeMux, prefix string, wrap func(htt
 }
 
 // 所有者以外には404, 応答済み時はfalse
-func (s *Server) lookupVM(w http.ResponseWriter, r *http.Request, admin, probe bool) (sandbox.VMStatus, bool) {
-	st, err := s.m.Get(r.Context(), r.PathValue("id"), probe)
-	if err == nil && !admin && st.Owner != principalOf(r).User {
-		err = sandbox.ErrNotFound
+func (s *Server) lookupVM(w http.ResponseWriter, r *http.Request, admin, probe bool) (cluster.VM, bool) {
+	vm, err := s.b.GetVM(r.Context(), r.PathValue("id"), probe)
+	if err == nil && !admin && vm.Owner != principalOf(r).User {
+		err = apierr.ErrNotFound
 	}
 	if err != nil {
 		s.writeError(w, err)
-		return sandbox.VMStatus{}, false
+		return cluster.VM{}, false
 	}
 	if admin && r.Method != http.MethodGet {
-		s.logAdmin(r, st.Owner)
+		s.logAdmin(r, vm.Owner)
 	}
-	return st, true
+	return vm, true
 }
 
-func (s *Server) lookupSnapshot(w http.ResponseWriter, r *http.Request, admin bool) (sandbox.Snapshot, bool) {
-	snap, err := s.m.GetSnapshot(r.PathValue("id"))
+func (s *Server) lookupSnapshot(w http.ResponseWriter, r *http.Request, admin bool) (cluster.Snapshot, bool) {
+	snap, err := s.b.GetSnapshot(r.Context(), r.PathValue("id"))
 	if err == nil && !admin && snap.Owner != principalOf(r).User {
-		err = sandbox.ErrNotFound
+		err = apierr.ErrNotFound
 	}
 	if err != nil {
 		s.writeError(w, err)
-		return sandbox.Snapshot{}, false
+		return cluster.Snapshot{}, false
 	}
 	if admin && r.Method != http.MethodGet {
 		s.logAdmin(r, snap.Owner)
@@ -161,100 +190,85 @@ type createRequest struct {
 	Name        string `json:"name"`
 }
 
-// 本文なし時は既定値, 片方のみ指定時は残りに既定値
-func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request) (sandbox.CreateOptions, bool) {
+func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request) (cluster.CreateRequest, bool) {
 	var req createRequest
-	dec := json.NewDecoder(r.Body)
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		writeJSON(w, http.StatusBadRequest, errorBody("invalid request body: "+err.Error()))
-		return sandbox.CreateOptions{}, false
+		return cluster.CreateRequest{}, false
 	}
-	o := sandbox.CreateOptions{IdleTimeout: req.IdleTimeout, Name: req.Name}
-	if req.VCPUs != nil || req.MemoryMiB != nil {
-		shape := s.m.DefaultShape()
-		if req.VCPUs != nil {
-			shape.VCPUs = *req.VCPUs
-		}
-		if req.MemoryMiB != nil {
-			shape.MemoryMiB = *req.MemoryMiB
-		}
-		o.Shape = &shape
+	if err := account.ValidateLabel(req.Name); req.Name != "" && err != nil {
+		s.writeError(w, err)
+		return cluster.CreateRequest{}, false
 	}
-	return o, true
+	return cluster.CreateRequest{VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, IdleTimeout: req.IdleTimeout, Name: req.Name, Owner: principalOf(r).User}, true
+}
+
+func waitQuery(r *http.Request) url.Values {
+	q := url.Values{}
+	for _, k := range []string{"wait", "timeout"} {
+		if v := r.URL.Query().Get(k); v != "" {
+			q.Set(k, v)
+		}
+	}
+	return q
 }
 
 func (s *Server) createVM(w http.ResponseWriter, r *http.Request) {
-	o, ok := s.decodeCreate(w, r)
+	req, ok := s.decodeCreate(w, r)
 	if !ok {
 		return
 	}
-	o.Owner = principalOf(r).User
-	st, err := s.m.Create(r.Context(), o)
+	vm, err := s.b.CreateVM(r.Context(), req, waitQuery(r))
 	if err != nil {
 		s.writeError(w, err)
 		return
 	}
-	s.respondVM(w, r, st, http.StatusCreated)
+	writeJSON(w, http.StatusCreated, vm)
 }
 
 func (s *Server) restoreSnapshot(w http.ResponseWriter, r *http.Request) {
-	o, ok := s.decodeCreate(w, r)
+	req, ok := s.decodeCreate(w, r)
 	if !ok {
+		return
+	}
+	if req.VCPUs != nil || req.MemoryMiB != nil {
+		writeJSON(w, http.StatusBadRequest, errorBody("shape cannot be changed when restoring a snapshot"))
 		return
 	}
 	if _, ok := s.lookupSnapshot(w, r, false); !ok {
 		return
 	}
-	o.Owner = principalOf(r).User
-	st, err := s.m.Restore(r.Context(), r.PathValue("id"), o)
+	vm, err := s.b.Restore(r.Context(), r.PathValue("id"), req, waitQuery(r))
 	if err != nil {
 		s.writeError(w, err)
 		return
 	}
-	s.respondVM(w, r, st, http.StatusCreated)
+	writeJSON(w, http.StatusCreated, vm)
 }
 
-func (s *Server) respondVM(w http.ResponseWriter, r *http.Request, st sandbox.VMStatus, code int) {
-	if r.URL.Query().Get("wait") == "ready" {
-		timeout := defaultReadyTimeout
-		if v := r.URL.Query().Get("timeout"); v != "" {
-			d, err := time.ParseDuration(v)
-			if err != nil {
-				writeJSON(w, http.StatusBadRequest, errorBody("invalid timeout: "+err.Error()))
-				return
-			}
-			timeout = d
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), timeout)
-		defer cancel()
-		ready, err := s.m.WaitReady(ctx, st.ID)
-		if err != nil {
-			s.writeError(w, err)
-			return
-		}
-		st = ready
-	}
-	writeJSON(w, code, st)
-}
-
-// admin時は?owner=の所有者のみ対象
-func ownerFilter(r *http.Request, admin bool) func(string) bool {
+// admin時は?owner=, ?node=の一致のみ
+func filterOf(r *http.Request, admin bool) func(owner, node string) bool {
 	if !admin {
 		user := principalOf(r).User
-		return func(owner string) bool { return owner == user }
+		return func(owner, _ string) bool { return owner == user }
 	}
-	want, ok := r.URL.Query()["owner"]
-	return func(owner string) bool { return !ok || owner == want[0] }
+	q := r.URL.Query()
+	wantOwner, byOwner := q["owner"]
+	wantNode, byNode := q["node"]
+	return func(owner, node string) bool {
+		return (!byOwner || owner == wantOwner[0]) && (!byNode || node == wantNode[0])
+	}
 }
 
 func (s *Server) listVMs(admin bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		match := ownerFilter(r, admin)
-		out := []sandbox.VMStatus{}
-		for _, st := range s.m.List(r.Context()) {
-			if match(st.Owner) {
-				out = append(out, st)
+		match := filterOf(r, admin)
+		out := []cluster.VM{}
+		for _, vm := range s.b.ListVMs(r.Context()) {
+			if match(vm.Owner, vm.Node) {
+				out = append(out, vm)
 			}
 		}
 		writeJSON(w, http.StatusOK, out)
@@ -263,8 +277,8 @@ func (s *Server) listVMs(admin bool) http.HandlerFunc {
 
 func (s *Server) getVM(admin bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if st, ok := s.lookupVM(w, r, admin, true); ok {
-			writeJSON(w, http.StatusOK, st)
+		if vm, ok := s.lookupVM(w, r, admin, true); ok {
+			writeJSON(w, http.StatusOK, vm)
 		}
 	}
 }
@@ -274,7 +288,7 @@ func (s *Server) deleteVM(admin bool) http.HandlerFunc {
 		if _, ok := s.lookupVM(w, r, admin, false); !ok {
 			return
 		}
-		if err := s.m.Delete(r.Context(), r.PathValue("id")); err != nil {
+		if err := s.b.DeleteVM(r.Context(), r.PathValue("id")); err != nil {
 			s.writeError(w, err)
 			return
 		}
@@ -282,31 +296,21 @@ func (s *Server) deleteVM(admin bool) http.HandlerFunc {
 	}
 }
 
-func (s *Server) startVM(admin bool) http.HandlerFunc {
+func (s *Server) vmAction(admin bool, action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := s.lookupVM(w, r, admin, false); !ok {
 			return
 		}
-		st, err := s.m.Start(r.Context(), r.PathValue("id"))
+		q := url.Values{}
+		if action == "start" {
+			q = waitQuery(r)
+		}
+		vm, err := s.b.VMAction(r.Context(), r.PathValue("id"), action, q)
 		if err != nil {
 			s.writeError(w, err)
 			return
 		}
-		s.respondVM(w, r, st, http.StatusOK)
-	}
-}
-
-func (s *Server) vmAction(admin bool, fn func(context.Context, string) (sandbox.VMStatus, error)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := s.lookupVM(w, r, admin, false); !ok {
-			return
-		}
-		st, err := fn(r.Context(), r.PathValue("id"))
-		if err != nil {
-			s.writeError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, st)
+		writeJSON(w, http.StatusOK, vm)
 	}
 }
 
@@ -316,7 +320,7 @@ func (s *Server) createSnapshot(admin bool) http.HandlerFunc {
 		if _, ok := s.lookupVM(w, r, admin, false); !ok {
 			return
 		}
-		snap, err := s.m.CreateSnapshot(r.Context(), r.PathValue("id"))
+		snap, err := s.b.CreateSnapshot(r.Context(), r.PathValue("id"))
 		if err != nil {
 			s.writeError(w, err)
 			return
@@ -327,10 +331,10 @@ func (s *Server) createSnapshot(admin bool) http.HandlerFunc {
 
 func (s *Server) listSnapshots(admin bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		match := ownerFilter(r, admin)
-		out := []sandbox.Snapshot{}
-		for _, snap := range s.m.ListSnapshots() {
-			if match(snap.Owner) {
+		match := filterOf(r, admin)
+		out := []cluster.Snapshot{}
+		for _, snap := range s.b.ListSnapshots(r.Context()) {
+			if match(snap.Owner, snap.Node) {
 				out = append(out, snap)
 			}
 		}
@@ -351,7 +355,7 @@ func (s *Server) deleteSnapshot(admin bool) http.HandlerFunc {
 		if _, ok := s.lookupSnapshot(w, r, admin); !ok {
 			return
 		}
-		if err := s.m.DeleteSnapshot(r.PathValue("id")); err != nil {
+		if err := s.b.DeleteSnapshot(r.Context(), r.PathValue("id")); err != nil {
 			s.writeError(w, err)
 			return
 		}
@@ -360,15 +364,23 @@ func (s *Server) deleteSnapshot(admin bool) http.HandlerFunc {
 }
 
 func (s *Server) writeError(w http.ResponseWriter, err error) {
+	var se *cluster.StatusError
+	if errors.As(err, &se) {
+		if se.RetryAfter != "" {
+			w.Header().Set("Retry-After", se.RetryAfter)
+		}
+		writeJSON(w, se.Code, errorBody(se.Message))
+		return
+	}
 	code := http.StatusInternalServerError
 	switch {
-	case errors.Is(err, sandbox.ErrNotFound):
+	case errors.Is(err, apierr.ErrNotFound):
 		code = http.StatusNotFound
-	case errors.Is(err, sandbox.ErrConflict):
+	case errors.Is(err, apierr.ErrConflict):
 		code = http.StatusConflict
-	case errors.Is(err, sandbox.ErrInvalid):
+	case errors.Is(err, apierr.ErrInvalid):
 		code = http.StatusBadRequest
-	case errors.Is(err, sandbox.ErrNoCapacity):
+	case errors.Is(err, apierr.ErrNoCapacity), errors.Is(err, apierr.ErrUnavailable):
 		code = http.StatusServiceUnavailable
 	case errors.Is(err, context.DeadlineExceeded):
 		code = http.StatusGatewayTimeout

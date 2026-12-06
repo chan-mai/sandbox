@@ -44,6 +44,8 @@ beforeEach(async () => {
 		if (path === '/v1/admin/users') return json(200, [bob]);
 		if (path === '/v1/admin/users/bob.s') return json(200, { ...bob, name: 'bob.s' });
 		if (path === '/v1/admin/api-keys') return json(200, []);
+		if (path === '/v1/admin/nodes')
+			return json(200, [{ id: 'node-0000000a', name: 'n1', created_at: '2026-01-01T00:00:00Z', status: 'online' }]);
 		if (req.method === 'DELETE') {
 			res.writeHead(204).end();
 			return;
@@ -66,6 +68,17 @@ describe('Admin', () => {
 		const vms = await admin().vms.list({ owner: 'bob' });
 		expect(vms.map(v => v.info.owner)).toEqual(['bob']);
 		expect(requests[0]?.url).toBe('/v1/admin/vms?owner=bob');
+	});
+
+	it('所有者とノードを指定したスナップショットの一覧取得', async () => {
+		await admin().snapshots.list({ owner: '', node: 'n2' });
+		expect(requests[0]?.url).toBe('/v1/admin/snapshots?owner=&node=n2');
+	});
+
+	it('ノード一覧の取得', async () => {
+		const nodes = await admin().nodes.list();
+		expect(nodes.map(n => `${n.name} ${n.status}`)).toEqual(['n1 online']);
+		expect(requests[0]?.url).toBe('/v1/admin/nodes');
 	});
 
 	it('他ユーザのVMの操作, アクセストークン取得を/v1/admin経由で実行', async () => {

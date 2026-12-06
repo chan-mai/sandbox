@@ -1,8 +1,6 @@
 package api
 
 import (
-	"context"
-	"errors"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -11,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
 )
 
 // p<ポート>-<VM ID>.<プレビュー用ドメイン>
@@ -98,22 +94,6 @@ func (s *Server) proxyPreview(w http.ResponseWriter, r *http.Request, id string,
 	if !authorized(w, granted, ScopePreview) {
 		return
 	}
-	release, err := s.m.TrackConnection(id)
-	if err != nil {
-		s.writeError(w, err)
-		return
-	}
-	defer release()
-	uds, err := s.m.EnsureRunning(r.Context(), id)
-	if errors.Is(err, context.DeadlineExceeded) && r.Context().Err() == nil {
-		w.Header().Set("Retry-After", "5")
-		writeJSON(w, http.StatusServiceUnavailable, errorBody("vm is starting, retry later"))
-		return
-	}
-	if err != nil {
-		s.writeError(w, err)
-		return
-	}
 	if token != "" {
 		// プレビュー用ホスト限定のCookie
 		http.SetCookie(w, &http.Cookie{
@@ -137,16 +117,8 @@ func (s *Server) proxyPreview(w http.ResponseWriter, r *http.Request, id string,
 			stripCookie(out.Header, accessCookie)
 			pr.SetXForwarded()
 		},
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return sandbox.DialGuestTCP(ctx, uds, port)
-			},
-			DisableKeepAlives: true,
-		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			s.log.Warn("preview proxy failed", "vm", id, "port", port, "err", err)
-			writeJSON(w, http.StatusBadGateway, errorBody("guest port "+strconv.Itoa(port)+" unavailable"))
-		},
+		Transport:    s.guestTransport(id, dialTCP, port),
+		ErrorHandler: s.proxyError(id, port, "guest port "+strconv.Itoa(port)+" unavailable"),
 	}
 	rp.ServeHTTP(w, r)
 }

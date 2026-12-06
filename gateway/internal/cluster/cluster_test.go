@@ -1,0 +1,476 @@
+package cluster
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/chan-mai/sandbox/gateway/internal/apierr"
+	"github.com/chan-mai/sandbox/gateway/internal/pki"
+)
+
+// orchestratorの内部APIの模擬
+type fakeNode struct {
+	mu       sync.Mutex
+	vms      map[string]VM
+	free     int
+	echoAddr string
+	renamed  []string
+}
+
+func (f *fakeNode) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/node", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		json.NewEncoder(w).Encode(NodeInfo{Version: "test", Capacity: Capacity{MemoryFreeMiB: f.free, Shapes: []Shape{{2, 2048}, {4, 4096}}}})
+	})
+	mux.HandleFunc("GET /v1/vms", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		out := []VM{}
+		for _, v := range f.vms {
+			out = append(out, v)
+		}
+		json.NewEncoder(w).Encode(out)
+	})
+	mux.HandleFunc("GET /v1/snapshots", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("[]")) })
+	mux.HandleFunc("POST /v1/vms", func(w http.ResponseWriter, r *http.Request) {
+		var req CreateRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.free < 2048 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			w.Write([]byte(`{"error":"insufficient host capacity"}`))
+			return
+		}
+		f.free -= 2048
+		v := VM{ID: req.ID, Owner: req.Owner, Name: req.Name, State: "running", CreatedAt: time.Now(), Image: json.RawMessage(`{}`)}
+		f.vms[v.ID] = v
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(v)
+	})
+	mux.HandleFunc("GET /v1/vms/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		v, ok := f.vms[r.PathValue("id")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"error":"not found"}`))
+			return
+		}
+		json.NewEncoder(w).Encode(v)
+	})
+	mux.HandleFunc("POST /v1/owners/rename", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]string
+		json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		f.renamed = append(f.renamed, req["from"]+">"+req["to"])
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		up, err := net.Dial("tcp", f.echoAddr)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer up.Close()
+		w.WriteHeader(http.StatusOK)
+		rc := http.NewResponseController(w)
+		rc.Flush()
+		fmt.Fprintf(up, "%s %s\n", r.Host, r.Header.Get(DialHeader))
+		go io.Copy(up, r.Body)
+		buf := make([]byte, 4096)
+		for {
+			n, err := up.Read(buf)
+			if n > 0 {
+				w.Write(buf[:n])
+				rc.Flush()
+			}
+			if err != nil {
+				return
+			}
+		}
+	})
+}
+
+func echoServer(t *testing.T) string {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				io.Copy(c, c)
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+type testGateway struct {
+	c    *Cluster
+	addr string
+}
+
+func newTestGateway(t *testing.T) *testGateway {
+	t.Helper()
+	dir := t.TempDir()
+	ca, err := pki.LoadCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Open(ca, filepath.Join(dir, "nodes.json"), ln.Addr().String(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go c.ServeTunnels(ctx, ln)
+	return &testGateway{c: c, addr: ln.Addr().String()}
+}
+
+type nodeCred struct {
+	cert tls.Certificate
+	ca   *x509.CertPool
+}
+
+func csr(t *testing.T) (*ecdsa.PrivateKey, string) {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
+}
+
+func postCert(cfg *tls.Config, addr, path string, body any) (certResponse, int, error) {
+	b, _ := json.Marshal(body)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}}
+	defer client.CloseIdleConnections()
+	res, err := client.Post("https://"+addr+path, "application/json", bytes.NewReader(b))
+	if err != nil {
+		return certResponse{}, 0, err
+	}
+	defer res.Body.Close()
+	var out certResponse
+	json.NewDecoder(res.Body).Decode(&out)
+	return out, res.StatusCode, nil
+}
+
+func keyPair(t *testing.T, certPEM string, key *ecdsa.PrivateKey) tls.Certificate {
+	der, _ := x509.MarshalPKCS8PrivateKey(key)
+	cert, err := tls.X509KeyPair([]byte(certPEM), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+func (g *testGateway) join(t *testing.T, name string) nodeCred {
+	t.Helper()
+	added, err := g.c.AddNode(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(added.Join.Command, "sudo orchestrator join "+g.addr+" sbj_") {
+		t.Fatalf("join command %q", added.Join.Command)
+	}
+	key, req := csr(t)
+	cfg := &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}}
+	res, code, err := postCert(cfg, g.addr, "/join", map[string]string{"token": added.Join.Token, "csr": req})
+	if err != nil || code != 200 {
+		t.Fatalf("join: %d %v", code, err)
+	}
+	if _, code, _ := postCert(cfg, g.addr, "/join", map[string]string{"token": added.Join.Token, "csr": req}); code != http.StatusUnauthorized {
+		t.Errorf("reused join token: %d", code)
+	}
+	caCert, _ := pki.ParseCertPEM([]byte(res.CA))
+	if !strings.HasSuffix(added.Join.Token, "."+pki.SPKIHash(caCert)) {
+		t.Error("join token lacks CA hash")
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(caCert)
+	return nodeCred{cert: keyPair(t, res.Cert, key), ca: pool}
+}
+
+func (n nodeCred) config(proto string) *tls.Config {
+	return &tls.Config{ServerName: pki.ServerName, RootCAs: n.ca, Certificates: []tls.Certificate{n.cert}, NextProtos: []string{proto}}
+}
+
+func (g *testGateway) connect(t *testing.T, cred nodeCred, h http.Handler) func() {
+	t.Helper()
+	tc, err := tls.Dial("tcp", g.addr, cred.config("h2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := &oneConnListener{conn: tc, done: make(chan struct{})}
+	srv := &http.Server{Handler: h, ConnState: func(_ net.Conn, s http.ConnState) {
+		if s == http.StateClosed {
+			ln.Close()
+		}
+	}}
+	go srv.Serve(ln)
+	return func() { tc.Close() }
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for range 100 {
+		if cond() {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for %s", what)
+}
+
+func (g *testGateway) status(name string) NodeStatus {
+	v, _ := g.c.NodeByName(name)
+	return v.Status
+}
+
+func TestMultiNode(t *testing.T) {
+	g := newTestGateway(t)
+	ctx := context.Background()
+	echo := echoServer(t)
+	n1 := &fakeNode{vms: map[string]VM{"vm-00000001": {ID: "vm-00000001", Owner: "alice"}}, free: 2048, echoAddr: echo}
+	n2 := &fakeNode{vms: map[string]VM{}, free: 8192, echoAddr: echo}
+	c1, c2 := g.join(t, "n1"), g.join(t, "n2")
+	if g.status("n1") != StatusPending {
+		t.Errorf("status before connect: %s", g.status("n1"))
+	}
+	close1 := g.connect(t, c1, n1.handler())
+	g.connect(t, c2, n2.handler())
+	waitFor(t, "nodes online", func() bool { return g.status("n1") == StatusOnline && g.status("n2") == StatusOnline })
+
+	v, err := g.c.GetVM(ctx, "vm-00000001", true)
+	if err != nil || v.Node != "n1" || v.Owner != "alice" {
+		t.Fatalf("get existing vm: %+v %v", v, err)
+	}
+	// 空きの多いn2が優先
+	a, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob"}, nil)
+	if err != nil || a.Node != "n2" || !strings.HasPrefix(a.ID, "vm-") || a.ID == "vm-00000001" {
+		t.Fatalf("create: %+v %v", a, err)
+	}
+	g.c.refreshInfo(ctx, idOf(g, "n2"))
+	g.c.refreshInfo(ctx, idOf(g, "n1"))
+	for range 3 {
+		if _, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob"}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// n2の容量不足の503でn1へ
+	if b, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob"}, nil); err != nil || b.Node != "n1" {
+		t.Errorf("fallback to n1: %+v %v", b, err)
+	}
+	if _, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob"}, nil); err == nil {
+		t.Error("create without capacity succeeded")
+	}
+	if len(n1.vms) != 2 || len(n2.vms) != 4 {
+		t.Errorf("placement: n1=%d n2=%d", len(n1.vms), len(n2.vms))
+	}
+	four := 4
+	if _, err := g.c.CreateVM(ctx, CreateRequest{VCPUs: &four, MemoryMiB: new(int)}, nil); !errors.Is(err, apierr.ErrNoCapacity) {
+		t.Errorf("disallowed shape: %v", err)
+	}
+	if vms := g.c.ListVMs(ctx); len(vms) != 6 {
+		t.Errorf("list: %d", len(vms))
+	}
+	if !g.c.HasOwner("alice") || g.c.HasOwner("carol") {
+		t.Error("HasOwner")
+	}
+
+	conn, err := g.c.DialVM(ctx, a.ID, "vsock", 8080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(conn, "hello\n")
+	buf := make([]byte, 64)
+	got := ""
+	for !strings.Contains(got, "hello") {
+		n, err := conn.Read(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got += string(buf[:n])
+	}
+	conn.Close()
+	if !strings.HasPrefix(got, a.ID+":8080 vsock\n") {
+		t.Errorf("tunnel target: %q", got)
+	}
+
+	if err := g.c.RenameOwner(ctx, "bob", "bobby"); err != nil {
+		t.Fatal(err)
+	}
+	if len(n1.renamed) != 1 || len(n2.renamed) != 1 || !g.c.HasOwner("bobby") {
+		t.Errorf("rename: %v %v", n1.renamed, n2.renamed)
+	}
+
+	close1()
+	waitFor(t, "n1 offline", func() bool { return g.status("n1") == StatusOffline })
+	if _, err := g.c.GetVM(ctx, "vm-00000001", true); !errors.Is(err, apierr.ErrUnavailable) {
+		t.Errorf("get on offline node: %v", err)
+	}
+	if err := g.c.RenameOwner(ctx, "bobby", "bob"); !errors.Is(err, apierr.ErrUnavailable) {
+		t.Errorf("rename with offline node: %v", err)
+	}
+	if vms := g.c.ListVMs(ctx); len(vms) != 4 {
+		t.Errorf("list with offline node: %d", len(vms))
+	}
+	if !g.c.HasOwner("alice") {
+		t.Error("owner on offline node forgotten")
+	}
+	g.connect(t, c1, n1.handler())
+	waitFor(t, "n1 reconnected", func() bool { return g.status("n1") == StatusOnline })
+
+	if err := g.c.DeleteNode(idOf(g, "n2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.c.GetVM(ctx, a.ID, false); !errors.Is(err, apierr.ErrNotFound) {
+		t.Errorf("vm of deleted node: %v", err)
+	}
+	if _, err := g.c.NodeByName("n2"); err == nil {
+		t.Error("deleted node listed")
+	}
+	g.connect(t, c2, n2.handler())
+	time.Sleep(100 * time.Millisecond)
+	if _, err := g.c.NodeByName("n2"); err == nil {
+		t.Error("deleted node reconnected")
+	}
+}
+
+func idOf(g *testGateway, name string) string {
+	v, _ := g.c.NodeByName(name)
+	return v.ID
+}
+
+func TestRenewAndRotateTunnel(t *testing.T) {
+	g := newTestGateway(t)
+	ctx := context.Background()
+	n := &fakeNode{vms: map[string]VM{"vm-00000001": {ID: "vm-00000001"}}, free: 4096, echoAddr: echoServer(t)}
+	cred := g.join(t, "n1")
+	g.connect(t, cred, n.handler())
+	waitFor(t, "online", func() bool { return g.status("n1") == StatusOnline })
+	id := idOf(g, "n1")
+	tunnels := func() int {
+		g.c.mu.Lock()
+		defer g.c.mu.Unlock()
+		return len(g.c.nodes[id].tunnels)
+	}
+
+	stream, err := g.c.DialVM(ctx, "vm-00000001", "tcp", 3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	key, req := csr(t)
+	if _, code, _ := postCert(&tls.Config{ServerName: pki.ServerName, RootCAs: cred.ca, NextProtos: []string{"http/1.1"}}, g.addr, "/renew", map[string]string{"csr": req}); code != http.StatusUnauthorized {
+		t.Errorf("renew without client cert: %d", code)
+	}
+	res, code, err := postCert(cred.config("http/1.1"), g.addr, "/renew", map[string]string{"csr": req})
+	if err != nil || code != 200 {
+		t.Fatalf("renew: %d %v", code, err)
+	}
+	renewed := nodeCred{cert: keyPair(t, res.Cert, key), ca: cred.ca}
+	leaf, _ := x509.ParseCertificate(renewed.cert.Certificate[0])
+	if d := time.Until(leaf.NotAfter); d < pki.CertTTL-2*time.Hour || d > pki.CertTTL {
+		t.Errorf("renewed cert ttl %v", d)
+	}
+	g.connect(t, renewed, n.handler())
+	waitFor(t, "second tunnel", func() bool { return tunnels() == 2 })
+	// 旧トンネル上のストリーム継続中は旧トンネルを維持
+	time.Sleep(3 * drainInterval)
+	if tunnels() != 2 {
+		t.Error("old tunnel closed while a stream is open")
+	}
+	fmt.Fprintf(stream, "ping\n")
+	buf := make([]byte, 128)
+	got := ""
+	for !strings.Contains(got, "ping") {
+		n, err := stream.Read(buf)
+		if err != nil {
+			t.Fatalf("stream on old tunnel: %v", err)
+		}
+		got += string(buf[:n])
+	}
+	stream.Close()
+	waitFor(t, "old tunnel drained", func() bool { return tunnels() == 1 })
+	if _, err := g.c.GetVM(ctx, "vm-00000001", true); err != nil {
+		t.Errorf("request after rotation: %v", err)
+	}
+}
+
+func TestUnregisteredCertRejected(t *testing.T) {
+	g := newTestGateway(t)
+	other := newTestGateway(t)
+	cred := other.join(t, "n1")
+	tc, err := tls.Dial("tcp", g.addr, &tls.Config{InsecureSkipVerify: true, Certificates: []tls.Certificate{cred.cert}, NextProtos: []string{"h2"}})
+	if err == nil {
+		buf := make([]byte, 1)
+		tc.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, err = tc.Read(buf)
+		tc.Close()
+	}
+	if err == nil {
+		t.Error("certificate from another CA accepted")
+	}
+	if len(g.c.Nodes()) != 0 {
+		t.Error("node registered")
+	}
+}
+
+func TestJoinTokenFormat(t *testing.T) {
+	g := newTestGateway(t)
+	added, _ := g.c.AddNode("n1")
+	if _, err := g.c.st.consumeJoin("sbj_wrong."+g.c.ca.Hash(), time.Now()); err == nil {
+		t.Error("wrong secret accepted")
+	}
+	if _, err := g.c.st.consumeJoin(added.Join.Token, time.Now().Add(JoinTokenTTL+time.Minute)); err == nil {
+		t.Error("expired token accepted")
+	}
+	if _, err := g.c.AddNode("n1"); !errors.Is(err, apierr.ErrConflict) {
+		t.Errorf("duplicate name: %v", err)
+	}
+	j, _ := g.c.JoinToken(added.ID)
+	if _, err := g.c.st.consumeJoin(added.Join.Token, time.Now()); err == nil {
+		t.Error("replaced token accepted")
+	}
+	if n, err := g.c.st.consumeJoin(j.Token, time.Now()); err != nil || n.ID != added.ID {
+		t.Errorf("new token: %v", err)
+	}
+}

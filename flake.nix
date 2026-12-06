@@ -55,6 +55,7 @@
           runner = microvm.declaredRunner;
           inherit image;
           orchestrator = pkgs.callPackage ./nix/pkgs/orchestrator { inherit image; };
+          gateway = pkgs.callPackage ./nix/pkgs/gateway { };
           selkies = pkgs.callPackage ./nix/pkgs/selkies { };
           agent = pkgs.callPackage ./nix/pkgs/sandbox-agent { };
         }

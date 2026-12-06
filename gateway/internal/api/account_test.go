@@ -12,7 +12,8 @@ import (
 
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/chan-mai/sandbox/orchestrator/internal/account"
+	"github.com/chan-mai/sandbox/gateway/internal/account"
+	"github.com/chan-mai/sandbox/gateway/internal/cluster"
 )
 
 func newAccountServer(t *testing.T) (*Server, *account.Store) {
@@ -23,7 +24,7 @@ func newAccountServer(t *testing.T) (*Server, *account.Store) {
 		t.Fatal(err)
 	}
 	a, _ := newAuth(t)
-	s, err := New(nil, a, st, log, Options{WebAuthnOrigin: "https://sandbox.example.com"})
+	s, err := New(newFakeBackend(), a, st, log, Options{WebAuthnOrigin: "https://sandbox.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,24 +77,26 @@ func TestAccountMiddleware(t *testing.T) {
 	}
 }
 
-func TestOwnerFilter(t *testing.T) {
+func TestFilter(t *testing.T) {
 	s, st := newAccountServer(t)
 	session, _, _ := st.CreateSession("alice")
 	var got map[string]bool
 	h := s.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		admin := r.URL.Query().Get("admin") == "1"
-		match := ownerFilter(r, admin)
-		got = map[string]bool{"alice": match("alice"), "bob": match("bob"), "": match("")}
+		match := filterOf(r, admin)
+		got = map[string]bool{"alice@n1": match("alice", "n1"), "bob@n1": match("bob", "n1"), "bob@n2": match("bob", "n2"), "@n1": match("", "n1")}
 	}))
 	cases := []struct {
 		query string
 		want  map[string]bool
 	}{
-		{"", map[string]bool{"alice": true, "bob": false, "": false}},
-		{"admin=0&owner=bob", map[string]bool{"alice": true, "bob": false, "": false}},
-		{"admin=1", map[string]bool{"alice": true, "bob": true, "": true}},
-		{"admin=1&owner=bob", map[string]bool{"alice": false, "bob": true, "": false}},
-		{"admin=1&owner=", map[string]bool{"alice": false, "bob": false, "": true}},
+		{"", map[string]bool{"alice@n1": true, "bob@n1": false, "bob@n2": false, "@n1": false}},
+		{"admin=0&owner=bob&node=n2", map[string]bool{"alice@n1": true, "bob@n1": false, "bob@n2": false, "@n1": false}},
+		{"admin=1", map[string]bool{"alice@n1": true, "bob@n1": true, "bob@n2": true, "@n1": true}},
+		{"admin=1&owner=bob", map[string]bool{"alice@n1": false, "bob@n1": true, "bob@n2": true, "@n1": false}},
+		{"admin=1&owner=", map[string]bool{"alice@n1": false, "bob@n1": false, "bob@n2": false, "@n1": true}},
+		{"admin=1&node=n2", map[string]bool{"alice@n1": false, "bob@n1": false, "bob@n2": true, "@n1": false}},
+		{"admin=1&owner=bob&node=n1", map[string]bool{"alice@n1": false, "bob@n1": true, "bob@n2": false, "@n1": false}},
 	}
 	for _, c := range cases {
 		r := httptest.NewRequest(http.MethodGet, "/v1/vms?"+c.query, nil)
@@ -247,7 +250,8 @@ func TestSetupEndpoints(t *testing.T) {
 
 func TestNameOwnedByDeletedUser(t *testing.T) {
 	s, st := newAccountServer(t)
-	s.ownerInUse = func(name string) bool { return name == "ghost" }
+	fb := s.b.(*fakeBackend)
+	fb.vms["vm-0000000a"] = cluster.VM{ID: "vm-0000000a", Owner: "ghost", Node: "n1"}
 	h := s.Handler()
 	inv, _, _ := st.CreateInvitation(account.RoleUser)
 	w := httptest.NewRecorder()
@@ -267,7 +271,7 @@ func TestNameOwnedByDeletedUser(t *testing.T) {
 		t.Errorf("bob renamed: %v", err)
 	}
 	// 既存ユーザ名は所有VMの有無より先に判定
-	s.ownerInUse = func(string) bool { return true }
+	fb.vms["vm-0000000b"] = cluster.VM{ID: "vm-0000000b", Owner: "alice", Node: "n1"}
 	r = httptest.NewRequest("PATCH", "/v1/me", strings.NewReader(`{"name":"alice"}`))
 	r.Header.Set("Authorization", "Bearer "+session)
 	w = httptest.NewRecorder()

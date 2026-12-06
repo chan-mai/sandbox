@@ -2,15 +2,18 @@ import { attachSandbox, clientOf } from './sandbox.js';
 
 import type { Client } from './client.js';
 import type { Sandbox, SandboxOptions } from './sandbox.js';
-import type { APIKeyInfo, PasskeyInfo, SandboxInfo, SnapshotInfo, UserInfo } from './types.js';
+import type { APIKeyInfo, NodeInfo, PasskeyInfo, SandboxInfo, SnapshotInfo, UserInfo } from './types.js';
 
 const adminBase = '/v1/admin';
 
-// 空文字は所有者なし
-export type OwnerFilter = { owner?: string };
+// ownerの空文字は所有者なし, nodeはノード名
+export type OwnerFilter = { owner?: string; node?: string };
 
-function ownerQuery(filter: OwnerFilter): Record<string, string> | undefined {
-	return filter.owner === undefined ? undefined : { owner: filter.owner };
+function filterQuery(filter: OwnerFilter): Record<string, string> | undefined {
+	const q: Record<string, string> = {};
+	if (filter.owner !== undefined) q.owner = filter.owner;
+	if (filter.node !== undefined) q.node = filter.node;
+	return Object.keys(q).length === 0 ? undefined : q;
 }
 
 function seg(v: string): string {
@@ -24,6 +27,7 @@ export class Admin {
 	readonly snapshots: AdminSnapshots;
 	readonly users: AdminUsers;
 	readonly apiKeys: AdminAPIKeys;
+	readonly nodes: AdminNodes;
 
 	constructor(opts: SandboxOptions = {}) {
 		this.client = clientOf(opts);
@@ -31,6 +35,7 @@ export class Admin {
 		this.snapshots = new AdminSnapshots(this.client);
 		this.users = new AdminUsers(this.client);
 		this.apiKeys = new AdminAPIKeys(this.client);
+		this.nodes = new AdminNodes(this.client);
 	}
 }
 
@@ -42,7 +47,7 @@ export class AdminVMs {
 	}
 
 	async list(filter: OwnerFilter = {}): Promise<Sandbox[]> {
-		const infos = await this.#client.api<SandboxInfo[]>('GET', `${adminBase}/vms`, undefined, ownerQuery(filter));
+		const infos = await this.#client.api<SandboxInfo[]>('GET', `${adminBase}/vms`, undefined, filterQuery(filter));
 		return infos.map(info => attachSandbox(this.#client, info, adminBase));
 	}
 
@@ -61,7 +66,7 @@ export class AdminSnapshots {
 	}
 
 	async list(filter: OwnerFilter = {}): Promise<SnapshotInfo[]> {
-		return this.#client.api<SnapshotInfo[]>('GET', `${adminBase}/snapshots`, undefined, ownerQuery(filter));
+		return this.#client.api<SnapshotInfo[]>('GET', `${adminBase}/snapshots`, undefined, filterQuery(filter));
 	}
 
 	async get(id: string): Promise<SnapshotInfo> {
@@ -115,5 +120,18 @@ export class AdminAPIKeys {
 
 	async revoke(id: string): Promise<void> {
 		await this.#client.api<void>('DELETE', `${adminBase}/api-keys/${seg(id)}`);
+	}
+}
+
+// 追加, 削除はWebUIのセッション限定
+export class AdminNodes {
+	readonly #client: Client;
+
+	constructor(client: Client) {
+		this.#client = client;
+	}
+
+	async list(): Promise<NodeInfo[]> {
+		return this.#client.api<NodeInfo[]>('GET', `${adminBase}/nodes`);
 	}
 }

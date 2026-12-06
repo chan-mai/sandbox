@@ -12,6 +12,7 @@ const adminNav = [
 	{ to: '/admin/machines', label: 'All machines', icon: 'lucide:boxes' },
 	{ to: '/admin/snapshots', label: 'All snapshots', icon: 'lucide:layers-2' },
 	{ to: '/admin/users', label: 'Users', icon: 'lucide:users' },
+	{ to: '/admin/nodes', label: 'Nodes', icon: 'lucide:server' },
 ];
 
 const collapsedKey = 'sidebar-collapsed';

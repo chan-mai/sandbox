@@ -89,6 +89,8 @@ type CreateOptions struct {
 	Name string
 	// 空は所有者なし, 管理者のみ操作可
 	Owner string
+	// 空で生成, gatewayの全ノード内一意ID
+	ID string
 }
 
 const maxIdleTimeout = 7 * 24 * time.Hour

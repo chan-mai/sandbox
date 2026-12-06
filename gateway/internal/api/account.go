@@ -8,8 +8,8 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/chan-mai/sandbox/orchestrator/internal/account"
-	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
+	"github.com/chan-mai/sandbox/gateway/internal/account"
+	"github.com/chan-mai/sandbox/gateway/internal/apierr"
 )
 
 type principalKey struct{}
@@ -69,10 +69,10 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // 所有者名でのVM, スナップショット引き継ぎ防止
 func (s *Server) checkNameFree(name string) error {
 	if _, err := s.accounts.User(name); err == nil {
-		return fmt.Errorf("user %q already exists: %w", name, sandbox.ErrConflict)
+		return fmt.Errorf("user %q already exists: %w", name, apierr.ErrConflict)
 	}
-	if s.ownerInUse(name) {
-		return fmt.Errorf("name %q still owns machines or snapshots of a deleted user, choose another name: %w", name, sandbox.ErrConflict)
+	if s.b != nil && s.b.HasOwner(name) {
+		return fmt.Errorf("name %q still owns machines or snapshots of a deleted user, choose another name: %w", name, apierr.ErrConflict)
 	}
 	return nil
 }
@@ -81,7 +81,7 @@ type renameRequest struct {
 	Name string `json:"name"`
 }
 
-// VM, スナップショットの所有者変更, 失敗時は元の名前へ復元
+// 全ノードのVM, スナップショットの所有者変更, 失敗時は元の名前へ復元
 func (s *Server) renameSelf(w http.ResponseWriter, r *http.Request) {
 	var req renameRequest
 	if !decodeBody(w, r, &req) {
@@ -100,11 +100,8 @@ func (s *Server) renameSelf(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, err)
 		return
 	}
-	if err := s.m.RenameOwner(p.User, req.Name); err != nil {
+	if err := s.b.RenameOwner(r.Context(), p.User, req.Name); err != nil {
 		s.log.Error("rename owner failed", "from", p.User, "to", req.Name, "err", err)
-		if rerr := s.m.RenameOwner(req.Name, p.User); rerr != nil {
-			s.log.Error("restore owner failed", "user", p.User, "err", rerr)
-		}
 		if rerr := s.accounts.RenameUser(req.Name, p.User); rerr != nil {
 			s.log.Error("restore user name failed", "user", p.User, "err", rerr)
 		}
@@ -330,6 +327,19 @@ func (s *Server) AdminSocketHandler() http.Handler {
 		}
 		s.log.Info("invitation issued via admin socket", "role", res.Role)
 		writeJSON(w, http.StatusCreated, res)
+	})
+	mux.HandleFunc("POST /nodes", func(w http.ResponseWriter, r *http.Request) {
+		var req addNodeRequest
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		n, err := s.b.AddNode(req.Name)
+		if err != nil {
+			s.writeError(w, err)
+			return
+		}
+		s.log.Info("node added via admin socket", "node", n.ID, "name", n.Name)
+		writeJSON(w, http.StatusCreated, n)
 	})
 	return mux
 }

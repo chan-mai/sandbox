@@ -2,6 +2,7 @@
 import { Tab, TabGroup, TabList, TabPanel, TabPanels } from '@headlessui/vue';
 
 import type { SandboxInfo } from '@chan-mai/sandbox';
+import type { Placed } from '~/utils/node';
 import type { VMAction } from '~/utils/sandbox';
 
 // adminは他ユーザのVMも対象
@@ -10,7 +11,7 @@ const props = defineProps<{ admin?: boolean }>();
 const back = computed(() => (props.admin ? '/admin/machines' : '/machines'));
 const route = useRoute();
 const id = computed(() => String(route.params.id));
-const vm = ref<SandboxInfo>();
+const vm = ref<SandboxInfo & Placed>();
 const notFound = ref(false);
 const terminalOpen = ref(true);
 const deleting = ref(false);
@@ -22,7 +23,7 @@ const tabIndex = ref(0);
 
 const { refresh } = usePolling(async () => {
 	try {
-		vm.value = await api<SandboxInfo>(vmPath(id.value));
+		vm.value = await api<SandboxInfo & Placed>(vmPath(id.value));
 	} catch (err) {
 		if (errorStatus(err) === 404) {
 			notFound.value = true;
@@ -65,6 +66,9 @@ async function confirmDelete(): Promise<void> {
 			<StateBadge v-if="vm" :state="vm.state" :ready="vm.ready" />
 			<span v-if="admin && vm" class="flex items-center gap-1 text-muted"
 				><Icon name="lucide:user" class="size-3.5" />{{ vm.owner ?? '—' }}</span
+			>
+			<span v-if="admin && vm" class="flex items-center gap-1 text-muted"
+				><Icon name="lucide:server" class="size-3.5" />{{ vm.node ?? '—' }}</span
 			>
 			<div class="ml-auto flex items-center gap-2">
 				<AppButton v-for="a in actions" :key="a" :icon="actionIcons[a]" :disabled="isBusy" @click="act(a)">{{ actionLabels[a] }}</AppButton>

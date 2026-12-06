@@ -119,7 +119,7 @@ systemctl enable --now attic-watch-store.service
 systemctl restart attic-watch-store.service
 
 # watch-storeは起動後の新規パスのみ対象
-for pkg in image orchestrator; do
+for pkg in image orchestrator gateway; do
   "$client/bin/attic" push "local:$cache" "$(nix build --no-link --print-out-paths "path:$repo#$pkg")"
 done
 

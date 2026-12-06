@@ -13,7 +13,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/chan-mai/sandbox/orchestrator/internal/account"
+	"github.com/chan-mai/sandbox/gateway/internal/account"
 )
 
 const (

@@ -30,7 +30,7 @@ function close(): void {
 	<AppDialog :open="open" title="Invite user" @close="close">
 		<div v-if="link" class="flex flex-col gap-4">
 			<CopyField :value="link.url" label="Invitation link" />
-			<p class="text-muted">Role {{ link.role }}. Expires {{ formatRelative(link.expires_at) }}. Works once.</p>
+			<p class="text-muted">Role {{ link.role }}. Works once, expires {{ formatRelative(link.expires_at) }}</p>
 			<div class="flex justify-end">
 				<AppButton variant="primary" @click="close">Done</AppButton>
 			</div>

@@ -37,25 +37,28 @@ jobs:
       - run: pnpm run format:check
       - run: pnpm test
 
-  orchestrator:
+  go:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        module: [orchestrator, gateway]
     defaults:
       run:
-        working-directory: orchestrator
+        working-directory: ${{ matrix.module }}
     env:
       CGO_ENABLED: 0
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: orchestrator/go.mod
-          cache-dependency-path: orchestrator/go.sum
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test ./...
 
   plan:
-    needs: [sdk, orchestrator]
+    needs: [sdk, go]
     runs-on: ubuntu-latest
     permissions:
       # dry-run時のgit push権限確認用
@@ -112,12 +115,15 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: orchestrator/go.mod
-          cache-dependency-path: orchestrator/go.sum
-      - run: go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$RUNNER_TEMP/orchestrator" .
-        working-directory: orchestrator
+          cache-dependency-path: |
+            orchestrator/go.sum
+            gateway/go.sum
       - run: |
           mkdir dist
-          tar -czf "dist/orchestrator-$VERSION-linux-$GOARCH.tar.gz" -C "$RUNNER_TEMP" orchestrator -C "$GITHUB_WORKSPACE" LICENSE
+          for m in orchestrator gateway; do
+            (cd "$m" && go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$RUNNER_TEMP/$m/$m" .)
+            tar -czf "dist/$m-$VERSION-linux-$GOARCH.tar.gz" -C "$RUNNER_TEMP/$m" "$m" -C "$GITHUB_WORKSPACE" LICENSE
+          done
       - uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-path: dist/*.tar.gz

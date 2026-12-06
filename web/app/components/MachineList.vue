@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { SandboxInfo } from '@chan-mai/sandbox';
+import type { Placed } from '~/utils/node';
 import type { VMAction } from '~/utils/sandbox';
 
 // adminは全ユーザ分, 作成不可
@@ -7,7 +8,7 @@ const props = defineProps<{ admin?: boolean }>();
 
 const base = computed(() => (props.admin ? '/v1/admin' : '/v1'));
 const prefix = computed(() => (props.admin ? '/admin' : ''));
-const vms = ref<SandboxInfo[]>();
+const vms = ref<(SandboxInfo & Placed)[]>();
 const query = ref('');
 const creating = ref(false);
 const deleting = ref<SandboxInfo>();
@@ -16,7 +17,7 @@ const { busy, run, snapshot, remove } = useVMActions();
 
 const { refresh } = usePolling(async () => {
 	const first = vms.value === undefined;
-	vms.value = await api<SandboxInfo[]>(`${base.value}/vms`);
+	vms.value = await api<(SandboxInfo & Placed)[]>(`${base.value}/vms`);
 	if (first) {
 		await nextTick();
 		if (rows.value !== undefined) {
@@ -28,7 +29,12 @@ const { refresh } = usePolling(async () => {
 const filtered = computed(() => {
 	const q = query.value.trim().toLowerCase();
 	return (vms.value ?? [])
-		.filter(vm => vm.id.includes(q) || (vm.name ?? '').toLowerCase().includes(q) || (props.admin && (vm.owner ?? '').includes(q)))
+		.filter(
+			vm =>
+				vm.id.includes(q) ||
+				(vm.name ?? '').toLowerCase().includes(q) ||
+				(props.admin && ((vm.owner ?? '').includes(q) || (vm.node ?? '').includes(q))),
+		)
 		.toSorted((a, b) => b.created_at.localeCompare(a.created_at));
 });
 
@@ -68,7 +74,7 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 			<input
 				v-model="query"
 				type="search"
-				:placeholder="admin ? 'Search by name, ID or owner' : 'Search by name or ID'"
+				:placeholder="admin ? 'Search by name, ID, owner or node' : 'Search by name or ID'"
 				class="min-w-0 flex-1 bg-transparent outline-none"
 			/>
 		</label>
@@ -79,6 +85,7 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 					<tr class="border-b border-line">
 						<th class="px-4 py-2.5 font-medium">Name</th>
 						<th v-if="admin" class="px-4 py-2.5 font-medium">Owner</th>
+						<th v-if="admin" class="px-4 py-2.5 font-medium">Node</th>
 						<th class="px-4 py-2.5 font-medium">State</th>
 						<th class="px-4 py-2.5 font-medium">Resources</th>
 						<th class="px-4 py-2.5 font-medium">Image</th>
@@ -102,6 +109,7 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 							<span v-else class="font-mono font-medium">{{ vm.id }}</span>
 						</td>
 						<td v-if="admin" class="px-4 py-3" :class="vm.owner ? '' : 'text-subtle'">{{ vm.owner ?? '—' }}</td>
+						<td v-if="admin" class="px-4 py-3 text-muted">{{ vm.node ?? '—' }}</td>
 						<td class="px-4 py-3"><StateBadge :state="vm.state" :ready="vm.ready" /></td>
 						<td class="px-4 py-3"><ShapeBadges :shape="vm.shape" /></td>
 						<td class="px-4 py-3 font-mono text-muted">{{ vm.image.id }}</td>

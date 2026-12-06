@@ -349,7 +349,10 @@ func (m *Manager) Create(ctx context.Context, o CreateOptions) (VMStatus, error)
 	if err := ValidateName(o.Name); err != nil {
 		return VMStatus{}, err
 	}
-	nv := newVM{image: m.current.info, shape: shape, idleTimeout: o.IdleTimeout, name: o.Name, owner: o.Owner}
+	if o.ID != "" && !validID("vm", o.ID) {
+		return VMStatus{}, fmt.Errorf("invalid vm id %q: %w", o.ID, ErrInvalid)
+	}
+	nv := newVM{id: o.ID, image: m.current.info, shape: shape, idleTimeout: o.IdleTimeout, name: o.Name, owner: o.Owner}
 	m.baseMu.Lock()
 	base := m.bases[shape.String()]
 	m.baseMu.Unlock()
@@ -414,6 +417,9 @@ func (m *Manager) Restore(ctx context.Context, snapID string, o CreateOptions) (
 	if err := ValidateName(o.Name); err != nil {
 		return VMStatus{}, err
 	}
+	if o.ID != "" && !validID("vm", o.ID) {
+		return VMStatus{}, fmt.Errorf("invalid vm id %q: %w", o.ID, ErrInvalid)
+	}
 	m.snapMu.RLock()
 	defer m.snapMu.RUnlock()
 	snap, ok := m.snaps[snapID]
@@ -424,11 +430,13 @@ func (m *Manager) Restore(ctx context.Context, snapID string, o CreateOptions) (
 	if err != nil {
 		return VMStatus{}, err
 	}
-	nv := newVM{snapID: snapID, image: snap.Image, shape: snap.Shape, idleTimeout: o.IdleTimeout, name: o.Name, owner: o.Owner}
+	nv := newVM{id: o.ID, snapID: snapID, image: snap.Image, shape: snap.Shape, idleTimeout: o.IdleTimeout, name: o.Name, owner: o.Owner}
 	return m.restoreFrom(ctx, filepath.Join(m.snapsDir(), snapID), gen, nv)
 }
 
 type newVM struct {
+	// 空で生成
+	id          string
 	snapID      string
 	baseBuilder bool
 	image       ImageInfo
@@ -513,7 +521,16 @@ func (m *Manager) resumeFrom(ctx context.Context, e *vmEntry, sdir string) error
 }
 
 func (m *Manager) newVMDir(nv newVM) (*vmEntry, error) {
-	id := newID("vm")
+	id := nv.id
+	if id == "" {
+		id = newID("vm")
+	}
+	m.mu.Lock()
+	_, exists := m.vms[id]
+	m.mu.Unlock()
+	if exists {
+		return nil, fmt.Errorf("vm %s already exists: %w", id, ErrConflict)
+	}
 	dir := filepath.Join(m.vmsDir(), id)
 	if err := createSubvolume(dir); err != nil {
 		return nil, err
@@ -983,17 +1000,26 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-func (m *Manager) CreateSnapshot(ctx context.Context, id string) (Snapshot, error) {
+// snapIDが空で生成
+func (m *Manager) CreateSnapshot(ctx context.Context, id, snapID string) (Snapshot, error) {
+	if snapID == "" {
+		snapID = newID("snap")
+	} else if !validID("snap", snapID) {
+		return Snapshot{}, fmt.Errorf("invalid snapshot id %q: %w", snapID, ErrInvalid)
+	}
 	e, err := m.entry(id)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	snap := Snapshot{ID: newID("snap"), VMID: id, Owner: e.vm.Owner, CreatedAt: time.Now().UTC(), Image: e.vm.Image, Shape: e.vm.Shape}
+	snap := Snapshot{ID: snapID, VMID: id, Owner: e.vm.Owner, CreatedAt: time.Now().UTC(), Image: e.vm.Image, Shape: e.vm.Shape}
 	sdir := filepath.Join(m.snapsDir(), snap.ID)
 	m.snapMu.Lock()
 	defer m.snapMu.Unlock()
+	if _, ok := m.snaps[snapID]; ok {
+		return Snapshot{}, fmt.Errorf("snapshot %s already exists: %w", snapID, ErrConflict)
+	}
 	err = m.snapshotTo(ctx, e, sdir)
 	if err == nil {
 		err = writeJSON(filepath.Join(sdir, snapshotFile), snap)

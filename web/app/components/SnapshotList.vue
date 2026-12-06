@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { SandboxInfo, SnapshotInfo } from '@chan-mai/sandbox';
+import type { Placed } from '~/utils/node';
 
 // adminは全ユーザ分, 復元不可
 const props = defineProps<{ admin?: boolean }>();
@@ -7,7 +8,7 @@ const props = defineProps<{ admin?: boolean }>();
 const base = computed(() => (props.admin ? '/v1/admin' : '/v1'));
 const prefix = computed(() => (props.admin ? '/admin' : ''));
 
-const snapshots = ref<SnapshotInfo[]>();
+const snapshots = ref<(SnapshotInfo & Placed)[]>();
 const deleting = ref<SnapshotInfo>();
 const busy = ref<string>();
 const rows = ref<HTMLElement>();
@@ -15,7 +16,9 @@ const toast = useToast();
 
 const { refresh } = usePolling(async () => {
 	const first = snapshots.value === undefined;
-	snapshots.value = (await api<SnapshotInfo[]>(`${base.value}/snapshots`)).toSorted((a, b) => b.created_at.localeCompare(a.created_at));
+	snapshots.value = (await api<(SnapshotInfo & Placed)[]>(`${base.value}/snapshots`)).toSorted((a, b) =>
+		b.created_at.localeCompare(a.created_at),
+	);
 	if (first) {
 		await nextTick();
 		if (rows.value !== undefined) {
@@ -64,6 +67,7 @@ async function confirmDelete(): Promise<void> {
 					<tr class="border-b border-line">
 						<th class="px-4 py-2.5 font-medium">ID</th>
 						<th v-if="admin" class="px-4 py-2.5 font-medium">Owner</th>
+						<th v-if="admin" class="px-4 py-2.5 font-medium">Node</th>
 						<th class="px-4 py-2.5 font-medium">Machine</th>
 						<th class="px-4 py-2.5 font-medium">Resources</th>
 						<th class="px-4 py-2.5 font-medium">Image</th>
@@ -75,6 +79,7 @@ async function confirmDelete(): Promise<void> {
 					<tr v-for="s in snapshots" :key="s.id" class="border-b border-line last:border-0">
 						<td class="px-4 py-3 font-mono font-medium">{{ s.id }}</td>
 						<td v-if="admin" class="px-4 py-3" :class="s.owner ? '' : 'text-subtle'">{{ s.owner ?? '—' }}</td>
+						<td v-if="admin" class="px-4 py-3 text-muted">{{ s.node ?? '—' }}</td>
 						<td class="px-4 py-3 font-mono text-muted">
 							<NuxtLink :to="`${prefix}/machines/${s.vm_id}`" class="hover:text-fg">{{ s.vm_id }}</NuxtLink>
 						</td>

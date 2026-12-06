@@ -1,16 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,14 +14,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/chan-mai/sandbox/orchestrator/internal/account"
-	"github.com/chan-mai/sandbox/orchestrator/internal/api"
+	"github.com/chan-mai/sandbox/orchestrator/internal/node"
+	"github.com/chan-mai/sandbox/orchestrator/internal/nodeapi"
 	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
 	"github.com/chan-mai/sandbox/orchestrator/internal/uffd"
 )
 
 // リリース時に-ldflags -Xで設定
 var version = "dev"
+
+const defaultStateDir = "/var/lib/sandbox"
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -34,14 +32,12 @@ func main() {
 		log.Error("jail exec failed", "err", err)
 		os.Exit(1)
 	}
-	for name, cmd := range map[string]func([]string) error{"enroll": runEnroll, "invite": runInvite} {
-		if rest, ok := subcommand(os.Args[1:], name); ok {
-			if err := cmd(rest); err != nil {
-				fmt.Fprintln(os.Stderr, "error:", err)
-				os.Exit(1)
-			}
-			return
+	if rest, ok := subcommand(os.Args[1:], "join"); ok {
+		if err := runJoin(rest); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
 		}
+		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == sandbox.UffdHandlerCommand {
 		if err := runUffdHandler(log, os.Args[2:]); err != nil {
@@ -52,14 +48,11 @@ func main() {
 	}
 
 	image := flag.String("image", "", "guest image: a local directory (path starting with / or .) or an OCI reference such as ghcr.io/chan-mai/sandbox-image:1.0.0")
-	stateDir := flag.String("state-dir", "/var/lib/sandbox", "directory for VM and snapshot data (must be on btrfs)")
-	listen := flag.String("listen", "127.0.0.1:7070", "HTTP API listen address")
-	adminSocket := flag.String("admin-socket", defaultAdminSocket, "unix socket for host-local admin commands 'orchestrator invite' and 'orchestrator enroll', empty disables")
+	stateDir := flag.String("state-dir", defaultStateDir, "directory for VM and snapshot data (must be on btrfs)")
 	hugePages := flag.String("huge-pages", "2M", "machine-config huge_pages for new VMs: None, Transparent, 2M or empty for the value in image.json")
 	base := flag.Bool("base", true, "create new VMs by restoring a base snapshot built in the background at startup")
 	jailUIDBase := flag.Int("jail-uid-base", 900000, "first uid/gid assigned to jailed firecracker processes, one per VM")
 	shapes := flag.String("shapes", "", "comma separated <vcpus>x<memory_mib> allowed for new VMs besides the image default, e.g. 2x4096,4x8192")
-	previewDomain := flag.String("preview-domain", "localhost", "domain for port previews served at p<port>-<vm-id>.<domain>, empty disables")
 	cgroupParent := flag.String("cgroup-parent", "sandbox", "cgroup v2 parent under /sys/fs/cgroup for per-VM cpu, memory and pids limits, empty disables")
 	idleHibernate := flag.Duration("idle-hibernate", 30*time.Minute, "hibernate running VMs that show no guest activity for this long, 0 disables")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -76,8 +69,7 @@ func main() {
 		os.Exit(2)
 	}
 	opts := sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate, JailUIDBase: *jailUIDBase, Shapes: shapeList, CgroupParent: *cgroupParent}
-	cfg := config{image: *image, stateDir: *stateDir, listen: *listen, adminSocket: *adminSocket, previewDomain: *previewDomain}
-	if err := run(log, cfg, opts); err != nil {
+	if err := run(log, *image, *stateDir, opts); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
@@ -112,168 +104,68 @@ func subcommand(args []string, name string) ([]string, bool) {
 	return nil, false
 }
 
-type config struct {
-	image         string
-	stateDir      string
-	listen        string
-	adminSocket   string
-	previewDomain string
-}
+func nodeDir(stateDir string) string { return filepath.Join(stateDir, "node") }
 
-const defaultAdminSocket = "/run/sandbox/admin.sock"
-
-func run(log *slog.Logger, cfg config, opts sandbox.Options) error {
-	if cfg.image == "" {
+func run(log *slog.Logger, image, stateDir string, opts sandbox.Options) error {
+	if image == "" {
 		return errors.New("-image is required")
 	}
-	origin := os.Getenv("SANDBOX_WEBAUTHN_ORIGIN")
-	if origin == "" {
-		return errors.New("SANDBOX_WEBAUTHN_ORIGIN is required, set it to the web UI origin such as https://sandbox.example.com")
+	// 状態読込前に二重起動を検出
+	unlock, err := lockStateDir(stateDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	id, err := node.Load(nodeDir(stateDir), log)
+	if err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	log.Info("starting", "version", version, "image", cfg.image)
-	// 状態読込前に二重起動を検出
-	var adminLn net.Listener
-	var err error
-	if cfg.adminSocket != "" {
-		if adminLn, err = listenAdminSocket(cfg.adminSocket); err != nil {
-			return err
-		}
-		defer adminLn.Close()
-	}
-	m, err := sandbox.NewManager(ctx, cfg.image, cfg.stateDir, log, opts)
+	log.Info("starting", "version", version, "image", image, "node", id.NodeID, "gateway", id.Gateway)
+	m, err := sandbox.NewManager(ctx, image, stateDir, log, opts)
 	if err != nil {
 		return err
 	}
-	auth, err := api.LoadAuth(filepath.Join(cfg.stateDir, "access-key"))
-	if err != nil {
-		return err
-	}
-	accounts, err := account.Open(filepath.Join(cfg.stateDir, "accounts.json"), log)
-	if err != nil {
-		return err
-	}
-	s, err := api.New(m, auth, accounts, log, api.Options{WebAuthnOrigin: origin, PreviewDomain: cfg.previewDomain})
-	if err != nil {
-		return err
-	}
+	// VMは停止せずトンネルのみ終了
+	return id.Run(ctx, nodeapi.New(m, log, version).Handler())
+}
 
-	srv := &http.Server{
-		Addr:              cfg.listen,
-		Handler:           s.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
+func lockStateDir(dir string) (func(), error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
 	}
-	errc := make(chan error, 2)
-	go func() {
-		log.Info("listening", "addr", cfg.listen, "state_dir", cfg.stateDir)
-		errc <- srv.ListenAndServe()
-	}()
-	var adminSrv *http.Server
-	if adminLn != nil {
-		adminSrv = &http.Server{Handler: s.AdminSocketHandler(), ReadHeaderTimeout: 10 * time.Second}
-		go func() {
-			log.Info("admin socket listening", "path", cfg.adminSocket)
-			errc <- adminSrv.Serve(adminLn)
-		}()
+	f, err := os.OpenFile(filepath.Join(dir, "orchestrator.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
 	}
-	select {
-	case err := <-errc:
-		return err
-	case <-ctx.Done():
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("state directory %s is in use by another orchestrator", dir)
 	}
-	// VMは停止せずAPIサーバのみ終了
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	return func() { f.Close() }, nil
+}
+
+func runJoin(args []string) error {
+	fs := flag.NewFlagSet("join", flag.ExitOnError)
+	stateDir := fs.String("state-dir", defaultStateDir, "state directory of the orchestrator")
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: orchestrator join [-state-dir dir] <gateway host:port> <token>")
+		fmt.Fprintln(fs.Output(), "registers this host with a gateway using a token from the gateway's Nodes page")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+	if fs.NArg() != 2 {
+		fs.Usage()
+		os.Exit(2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if adminSrv != nil {
-		adminSrv.Shutdown(shutdownCtx)
-	}
-	return srv.Shutdown(shutdownCtx)
-}
-
-// root以外の接続不可
-func listenAdminSocket(path string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	if c, err := net.Dial("unix", path); err == nil {
-		c.Close()
-		return nil, fmt.Errorf("admin socket %s is in use by another orchestrator", path)
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	old := syscall.Umask(0o077)
-	ln, err := net.Listen("unix", path)
-	syscall.Umask(old)
-	return ln, err
-}
-
-func runEnroll(args []string) error {
-	fs := flag.NewFlagSet("enroll", flag.ExitOnError)
-	socket := fs.String("admin-socket", defaultAdminSocket, "unix socket of the running orchestrator")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: orchestrator enroll [-admin-socket path] <user>")
-		fmt.Fprintln(fs.Output(), "prints a one-time link to add a passkey to an existing user")
-		fs.PrintDefaults()
-	}
-	fs.Parse(args)
-	if fs.NArg() != 1 {
-		fs.Usage()
-		os.Exit(2)
-	}
-	return adminRequest(*socket, "/enrollments/"+url.PathEscape(fs.Arg(0)), nil)
-}
-
-func runInvite(args []string) error {
-	fs := flag.NewFlagSet("invite", flag.ExitOnError)
-	socket := fs.String("admin-socket", defaultAdminSocket, "unix socket of the running orchestrator")
-	role := fs.String("role", "user", "role of the invited user: admin or user")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: orchestrator invite [-admin-socket path] [-role admin|user]")
-		fmt.Fprintln(fs.Output(), "prints a one-time link to register a new user with a name and a passkey")
-		fs.PrintDefaults()
-	}
-	fs.Parse(args)
-	if fs.NArg() != 0 {
-		fs.Usage()
-		os.Exit(2)
-	}
-	if _, err := account.ParseRole(*role); err != nil {
-		return err
-	}
-	body, _ := json.Marshal(map[string]string{"role": *role})
-	return adminRequest(*socket, "/invitations", body)
-}
-
-// 管理用ソケットへPOST, 登録リンクを表示
-func adminRequest(socket, path string, body []byte) error {
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-		}},
-	}
-	if body == nil {
-		body = []byte("{}")
-	}
-	res, err := client.Post("http://admin"+path, "application/json", bytes.NewReader(body))
+	id, err := node.Join(ctx, nodeDir(*stateDir), fs.Arg(0), fs.Arg(1))
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
-	var out struct {
-		URL       string    `json:"url"`
-		ExpiresAt time.Time `json:"expires_at"`
-		Error     string    `json:"error"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
-		return fmt.Errorf("orchestrator returned HTTP %d", res.StatusCode)
-	}
-	if res.StatusCode != http.StatusCreated {
-		return errors.New(out.Error)
-	}
-	fmt.Println(out.URL)
-	fmt.Fprintf(os.Stderr, "expires at %s\n", out.ExpiresAt.Local().Format(time.RFC3339))
+	fmt.Printf("joined gateway %s as node %s (%s)\n", id.Gateway, id.Name, id.NodeID)
+	fmt.Println("restart the orchestrator to connect")
 	return nil
 }

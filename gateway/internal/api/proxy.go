@@ -14,7 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
+	"github.com/chan-mai/sandbox/gateway/internal/apierr"
+	"github.com/chan-mai/sandbox/gateway/internal/cluster"
 )
 
 // URLは付与スコープ分のみ
@@ -112,28 +113,12 @@ func authorized(w http.ResponseWriter, granted, need Scope) bool {
 	return true
 }
 
-func (s *Server) proxyVM(name string, scope Scope, port uint32) http.HandlerFunc {
-	cdp := port == sandbox.CDPPort
+func (s *Server) proxyVM(name string, scope Scope, port int) http.HandlerFunc {
+	cdp := port == CDPPort
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		granted, fromQuery := s.authorizeVM(r, id)
 		if !authorized(w, granted, scope) {
-			return
-		}
-		release, err := s.m.TrackConnection(id)
-		if err != nil {
-			s.writeError(w, err)
-			return
-		}
-		defer release()
-		uds, err := s.m.EnsureRunning(r.Context(), id)
-		if errors.Is(err, context.DeadlineExceeded) && r.Context().Err() == nil {
-			w.Header().Set("Retry-After", "5")
-			writeJSON(w, http.StatusServiceUnavailable, errorBody("vm is starting, retry later"))
-			return
-		}
-		if err != nil {
-			s.writeError(w, err)
 			return
 		}
 		token := r.URL.Query().Get(accessQueryParam)
@@ -170,16 +155,8 @@ func (s *Server) proxyVM(name string, scope Scope, port uint32) http.HandlerFunc
 					out.Header.Del("Origin")
 				}
 			},
-			Transport: &http.Transport{
-				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					return sandbox.DialVsock(ctx, uds, port)
-				},
-				DisableKeepAlives: true,
-			},
-			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				s.log.Warn("proxy to guest failed", "vm", id, "port", port, "err", err)
-				writeJSON(w, http.StatusBadGateway, errorBody("guest service unavailable"))
-			},
+			Transport: s.guestTransport(id, dialVsock, port),
+			ErrorHandler: s.proxyError(id, port, "guest service unavailable"),
 		}
 		if cdp {
 			wsBase := scheme(r, "ws") + "://" + r.Host + prefix
@@ -191,6 +168,29 @@ func (s *Server) proxyVM(name string, scope Scope, port uint32) http.HandlerFunc
 			}
 		}
 		rp.ServeHTTP(w, r)
+	}
+}
+
+// VMとのTCP接続はorchestratorのCONNECTで作成
+func (s *Server) guestTransport(id, transport string, port int) *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return s.b.DialVM(ctx, id, transport, port)
+		},
+		DisableKeepAlives: true,
+	}
+}
+
+// orchestratorの503等は状態を維持して応答
+func (s *Server) proxyError(id string, port int, msg string) func(http.ResponseWriter, *http.Request, error) {
+	return func(w http.ResponseWriter, r *http.Request, err error) {
+		var se *cluster.StatusError
+		if errors.As(err, &se) || errors.Is(err, apierr.ErrNotFound) || errors.Is(err, apierr.ErrUnavailable) {
+			s.writeError(w, err)
+			return
+		}
+		s.log.Warn("proxy to guest failed", "vm", id, "port", port, "err", err)
+		writeJSON(w, http.StatusBadGateway, errorBody(msg))
 	}
 }
 

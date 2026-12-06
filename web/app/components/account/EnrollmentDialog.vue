@@ -25,7 +25,7 @@ watch(
 	<AppDialog :open="user !== undefined" :title="`Enrollment link for ${user ?? ''}`" @close="emit('close')">
 		<div v-if="link" class="flex flex-col gap-4">
 			<CopyField :value="link.url" label="Enrollment link" />
-			<p class="text-muted">Expires {{ formatRelative(link.expires_at) }}. Works once.</p>
+			<p class="text-muted">Works once, expires {{ formatRelative(link.expires_at) }}</p>
 			<div class="flex justify-end">
 				<AppButton variant="primary" @click="emit('close')">Done</AppButton>
 			</div>
