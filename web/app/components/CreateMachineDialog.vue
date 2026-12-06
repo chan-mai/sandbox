@@ -21,6 +21,7 @@ const idleOptions: Option[] = [
 	{ value: 0, label: 'Never' },
 ];
 
+const name = ref('');
 const cpu = ref(imageDefault);
 const memory = ref(imageDefault);
 const idle = ref(serverDefault);
@@ -35,11 +36,13 @@ const fields = computed(() => [
 async function submit(): Promise<void> {
 	pending.value = true;
 	try {
-		const body: Record<string, number> = {};
+		const body: Record<string, number | string> = {};
+		if (name.value.trim() !== '') body.name = name.value.trim();
 		if (cpu.value.value !== undefined) body.vcpus = cpu.value.value;
 		if (memory.value.value !== undefined) body.memory_mib = memory.value.value;
 		if (idle.value.value !== undefined) body.idle_timeout = idle.value.value;
 		emit('created', await api<SandboxInfo>('/v1/vms', { method: 'POST', body }));
+		name.value = '';
 	} catch (err) {
 		toast.error(err);
 	} finally {
@@ -51,6 +54,17 @@ async function submit(): Promise<void> {
 <template>
 	<AppDialog :open="open" title="Create machine" @close="emit('close')">
 		<form class="flex flex-col gap-4" @submit.prevent="submit">
+			<label class="grid grid-cols-[8rem_1fr] items-center gap-3">
+				<span class="text-muted">Name</span>
+				<input
+					v-model="name"
+					type="text"
+					maxlength="64"
+					placeholder="Optional"
+					autocomplete="off"
+					class="rounded-xl border border-line bg-canvas px-3 py-2 outline-none focus:border-muted"
+				/>
+			</label>
 			<div v-for="f in fields" :key="f.label" class="grid grid-cols-[8rem_1fr] items-center gap-3">
 				<span class="text-muted">{{ f.label }}</span>
 				<Listbox v-model="f.model.value" by="label">

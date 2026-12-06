@@ -5,6 +5,7 @@ const props = defineProps<{ vm: SandboxInfo }>();
 const emit = defineEmits<{ delete: [] }>();
 
 const rows = computed(() => [
+	{ label: 'Name', value: props.vm.name ?? '—' },
 	{ label: 'ID', value: props.vm.id, mono: true },
 	{ label: 'Created', value: formatDateTime(props.vm.created_at) },
 	{ label: 'Last active', value: formatDateTime(props.vm.last_active_at) },

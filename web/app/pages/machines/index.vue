@@ -20,9 +20,12 @@ const { refresh } = usePolling(async () => {
 	}
 }, 5000);
 
-const filtered = computed(() =>
-	(vms.value ?? []).filter(vm => vm.id.includes(query.value.trim())).toSorted((a, b) => b.created_at.localeCompare(a.created_at)),
-);
+const filtered = computed(() => {
+	const q = query.value.trim().toLowerCase();
+	return (vms.value ?? [])
+		.filter(vm => vm.id.includes(q) || (vm.name ?? '').toLowerCase().includes(q))
+		.toSorted((a, b) => b.created_at.localeCompare(a.created_at));
+});
 
 function primary(vm: SandboxInfo): VMAction | undefined {
 	return { running: 'pause', paused: 'resume', stopped: 'start', hibernated: 'start', unknown: undefined }[vm.state] as
@@ -57,14 +60,14 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 
 		<label class="flex w-80 items-center gap-2 rounded-xl border border-line bg-panel px-3 py-2 focus-within:border-muted">
 			<Icon name="lucide:search" class="size-4 text-subtle" />
-			<input v-model="query" type="search" placeholder="Search by ID" class="min-w-0 flex-1 bg-transparent outline-none" />
+			<input v-model="query" type="search" placeholder="Search by name or ID" class="min-w-0 flex-1 bg-transparent outline-none" />
 		</label>
 
 		<div class="rounded-2xl border border-line">
 			<table class="w-full border-collapse text-left">
 				<thead class="text-[11px] tracking-wider text-subtle uppercase">
 					<tr class="border-b border-line">
-						<th class="px-4 py-2.5 font-medium">ID</th>
+						<th class="px-4 py-2.5 font-medium">Name</th>
 						<th class="px-4 py-2.5 font-medium">State</th>
 						<th class="px-4 py-2.5 font-medium">Resources</th>
 						<th class="px-4 py-2.5 font-medium">Image</th>
@@ -80,7 +83,13 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 						class="cursor-pointer border-b border-line last:border-0 hover:bg-raised/60"
 						@click="navigateTo(`/machines/${vm.id}`)"
 					>
-						<td class="px-4 py-3 font-mono font-medium">{{ vm.id }}</td>
+						<td class="px-4 py-3">
+							<div v-if="vm.name" class="flex flex-col">
+								<span class="font-medium">{{ vm.name }}</span>
+								<span class="font-mono text-[12px] text-subtle">{{ vm.id }}</span>
+							</div>
+							<span v-else class="font-mono font-medium">{{ vm.id }}</span>
+						</td>
 						<td class="px-4 py-3"><StateBadge :state="vm.state" :ready="vm.ready" /></td>
 						<td class="px-4 py-3"><ShapeBadges :shape="vm.shape" /></td>
 						<td class="px-4 py-3 font-mono text-muted">{{ vm.image.id }}</td>
@@ -132,7 +141,8 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 			@close="deleting = undefined"
 			@confirm="confirmDelete"
 		>
-			<span class="font-mono text-fg">{{ deleting?.id }}</span> and its disk are deleted. Snapshots are kept.
+			<span class="text-fg" :class="{ 'font-mono': !deleting?.name }">{{ deleting?.name || deleting?.id }}</span> and its disk are deleted.
+			Snapshots are kept.
 		</ConfirmDialog>
 	</div>
 </template>

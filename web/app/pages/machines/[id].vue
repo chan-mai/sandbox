@@ -27,6 +27,7 @@ const { refresh } = usePolling(async () => {
 	}
 }, 3000);
 
+const label = computed(() => vm.value?.name || id.value);
 const live = computed(() => vm.value !== undefined && isLive(vm.value));
 const isBusy = computed(() => busy.value.has(id.value));
 const actions = computed(() => (vm.value === undefined ? [] : actionsByState[vm.value.state]));
@@ -56,7 +57,7 @@ async function confirmDelete(): Promise<void> {
 			>
 				<Icon name="lucide:arrow-left" class="size-4" />
 			</NuxtLink>
-			<h1 class="font-mono text-lg font-semibold">{{ id }}</h1>
+			<h1 class="text-lg font-semibold" :class="{ 'font-mono': !vm?.name }">{{ label }}</h1>
 			<StateBadge v-if="vm" :state="vm.state" :ready="vm.ready" />
 			<div class="ml-auto flex items-center gap-2">
 				<AppButton v-for="a in actions" :key="a" :icon="actionIcons[a]" :disabled="isBusy" @click="act(a)">{{ actionLabels[a] }}</AppButton>
@@ -151,7 +152,7 @@ async function confirmDelete(): Promise<void> {
 			@close="deleting = false"
 			@confirm="confirmDelete"
 		>
-			<span class="font-mono text-fg">{{ id }}</span> and its disk are deleted. Snapshots are kept.
+			<span class="text-fg" :class="{ 'font-mono': !vm?.name }">{{ label }}</span> and its disk are deleted. Snapshots are kept.
 		</ConfirmDialog>
 	</div>
 </template>
