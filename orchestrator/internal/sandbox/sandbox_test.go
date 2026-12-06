@@ -3,6 +3,8 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +21,29 @@ import (
 	"time"
 )
 
+const testDigest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+// 既定値はarch, firecracker, jailer, kernelのみの最小構成
+func imageJSON(t *testing.T, over map[string]string) string {
+	t.Helper()
+	img := map[string]json.RawMessage{
+		"arch":        json.RawMessage(strconv.Quote(hostArch())),
+		"firecracker": json.RawMessage(`"firecracker"`),
+		"jailer":      json.RawMessage(`"jailer"`),
+		"config":      json.RawMessage(`{"boot-source": {"kernel_image_path": "kernel"}, "machine-config": {}}`),
+		"volumes":     json.RawMessage(`[]`),
+		"files":       json.RawMessage(`{"firecracker": "` + testDigest + `", "jailer": "` + testDigest + `", "kernel": "` + testDigest + `"}`),
+	}
+	for k, v := range over {
+		img[k] = json.RawMessage(v)
+	}
+	data, err := json.Marshal(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
 func writeImage(t *testing.T, img string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "image.json")
@@ -29,12 +54,11 @@ func writeImage(t *testing.T, img string) string {
 }
 
 func TestLoadImageAndVMConfigDropsNetwork(t *testing.T) {
-	p := writeImage(t, `{
-		"firecracker": "/nix/store/x/bin/firecracker",
-		"args": ["--enable-pci"],
-		"config": {"machine-config": {"vcpu_count": 2}, "network-interfaces": [{"iface_id": "eth0"}]},
-		"volumes": [{"image": "home.img", "size": 16, "fsType": "ext4", "label": null, "mkfsExtraArgs": []}]
-	}`)
+	p := writeImage(t, imageJSON(t, map[string]string{
+		"args":    `["--enable-pci"]`,
+		"config":  `{"boot-source": {"kernel_image_path": "kernel"}, "machine-config": {"vcpu_count": 2}, "network-interfaces": [{"iface_id": "eth0"}]}`,
+		"volumes": `[{"image": "home.img", "size": 16, "fsType": "ext4", "label": null, "mkfsExtraArgs": []}]`,
+	}))
 	img, err := LoadImage(p)
 	if err != nil {
 		t.Fatal(err)
@@ -58,12 +82,77 @@ func TestLoadImageAndVMConfigDropsNetwork(t *testing.T) {
 	}
 }
 
+func TestVMConfigMapsImageFilesIntoJail(t *testing.T) {
+	img, err := LoadImage(writeImage(t, imageJSON(t, map[string]string{
+		"config": `{"boot-source": {"kernel_image_path": "kernel", "initrd_path": "initrd", "boot_args": "init=/nix/store/x/init"},
+			"drives": [{"drive_id": "store", "path_on_host": "store"}, {"drive_id": "home", "path_on_host": "home.img"}],
+			"machine-config": {}, "vsock": {"uds_path": "notify.vsock"}}`,
+		"volumes": `[{"image": "home.img", "size": 16}]`,
+		"files":   `{"firecracker": "` + testDigest + `", "jailer": "` + testDigest + `", "kernel": "` + testDigest + `", "initrd": "` + testDigest + `", "store": "` + testDigest + `"}`,
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := img.vmConfig("", testShape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Boot struct {
+			Kernel   string `json:"kernel_image_path"`
+			Initrd   string `json:"initrd_path"`
+			BootArgs string `json:"boot_args"`
+		} `json:"boot-source"`
+		Drives []struct {
+			Path string `json:"path_on_host"`
+		} `json:"drives"`
+		Vsock struct {
+			UDS string `json:"uds_path"`
+		} `json:"vsock"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Boot.Kernel != "/image/kernel" || cfg.Boot.Initrd != "/image/initrd" || cfg.Boot.BootArgs != "init=/nix/store/x/init" {
+		t.Errorf("boot-source = %+v", cfg.Boot)
+	}
+	if len(cfg.Drives) != 2 || cfg.Drives[0].Path != "/image/store" || cfg.Drives[1].Path != "home.img" {
+		t.Errorf("drives = %+v", cfg.Drives)
+	}
+	if cfg.Vsock.UDS != "notify.vsock" {
+		t.Errorf("vsock = %+v", cfg.Vsock)
+	}
+}
+
+func TestParseImageRejectsInvalidFiles(t *testing.T) {
+	cases := map[string]map[string]string{
+		"no arch":                {"arch": `""`},
+		"firecracker not a file": {"firecracker": `"/nix/store/x/bin/firecracker"`},
+		"jailer not a file":      {"jailer": `"jailer2"`},
+		"bad digest":             {"files": `{"firecracker": "sha256:00", "jailer": "` + testDigest + `", "kernel": "` + testDigest + `"}`},
+		"file name with slash":   {"files": `{"firecracker": "` + testDigest + `", "jailer": "` + testDigest + `", "kernel": "` + testDigest + `", "a/b": "` + testDigest + `"}`},
+		"manifest as file":       {"files": `{"firecracker": "` + testDigest + `", "jailer": "` + testDigest + `", "kernel": "` + testDigest + `", "image.json": "` + testDigest + `"}`},
+		"unknown kernel":         {"config": `{"boot-source": {"kernel_image_path": "/nix/store/x/Image"}, "machine-config": {}}`},
+		"no kernel":              {"config": `{"boot-source": {}, "machine-config": {}}`},
+		"volume as kernel":       {"config": `{"boot-source": {"kernel_image_path": "home.img"}, "machine-config": {}}`, "volumes": `[{"image": "home.img", "size": 1}]`},
+		"unknown drive":          {"config": `{"boot-source": {"kernel_image_path": "kernel"}, "drives": [{"path_on_host": "other.img"}], "machine-config": {}}`},
+		"volume named image":     {"volumes": `[{"image": "image", "size": 1}]`},
+		"volume collides":        {"volumes": `[{"image": "kernel", "size": 1}]`},
+	}
+	for name, over := range cases {
+		if _, err := ParseImage([]byte(imageJSON(t, over))); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+	if _, err := ParseImage([]byte(imageJSON(t, nil))); err != nil {
+		t.Errorf("minimal image: %v", err)
+	}
+}
+
 func TestVMConfigHugePages(t *testing.T) {
-	img, err := LoadImage(writeImage(t, `{
-		"firecracker": "/fc",
-		"config": {"machine-config": {"vcpu_count": 2, "mem_size_mib": 4096}},
-		"volumes": []
-	}`))
+	img, err := LoadImage(writeImage(t, imageJSON(t, map[string]string{
+		"config": `{"boot-source": {"kernel_image_path": "kernel"}, "machine-config": {"vcpu_count": 2, "mem_size_mib": 4096}}`,
+	})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,12 +184,10 @@ func TestVMConfigHugePages(t *testing.T) {
 }
 
 func TestVMConfigKeepsNetworkWithImageNetwork(t *testing.T) {
-	img, err := LoadImage(writeImage(t, `{
-		"firecracker": "/fc",
-		"config": {"machine-config": {}, "network-interfaces": [{"iface_id": "eth0", "host_dev_name": "sbx-tap0"}]},
-		"volumes": [],
-		"network": {"tap": "sbx-tap0", "hostAddress": "172.16.0.1/30"}
-	}`))
+	img, err := LoadImage(writeImage(t, imageJSON(t, map[string]string{
+		"config":  `{"boot-source": {"kernel_image_path": "kernel"}, "machine-config": {}, "network-interfaces": [{"iface_id": "eth0", "host_dev_name": "sbx-tap0"}]}`,
+		"network": `{"tap": "sbx-tap0", "hostAddress": "172.16.0.1/30"}`,
+	})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +210,7 @@ func TestLoadImageRejectsInvalidNetwork(t *testing.T) {
 		`{"tap": "a-very-long-tap-name", "hostAddress": "172.16.0.1/30"}`,
 		`{"tap": "sbx-tap0", "hostAddress": "172.16.0.1"}`,
 	} {
-		p := writeImage(t, `{"firecracker": "/fc", "config": {}, "volumes": [], "network": `+nw+`}`)
+		p := writeImage(t, imageJSON(t, map[string]string{"network": nw}))
 		if _, err := LoadImage(p); err == nil {
 			t.Errorf("network %s: expected error", nw)
 		}
@@ -158,7 +245,7 @@ func TestLinkAddrsAndInterfaceNames(t *testing.T) {
 
 func TestLoadImageRejectsVolumePathOutsideVMDir(t *testing.T) {
 	for _, name := range []string{"../x.img", "a/b.img", "..", ""} {
-		p := writeImage(t, fmt.Sprintf(`{"firecracker": "/fc", "config": {}, "volumes": [{"image": %q, "size": 1}]}`, name))
+		p := writeImage(t, imageJSON(t, map[string]string{"volumes": fmt.Sprintf(`[{"image": %q, "size": 1}]`, name)}))
 		if _, err := LoadImage(p); err == nil {
 			t.Errorf("volume %q: expected error", name)
 		}
@@ -236,7 +323,7 @@ func TestProbeHTTP(t *testing.T) {
 }
 
 func TestBaseKeyChangesWithImageAndHugePages(t *testing.T) {
-	img, err := LoadImage(writeImage(t, `{"firecracker": "/fc", "config": {"machine-config": {}}, "volumes": []}`))
+	img, err := LoadImage(writeImage(t, imageJSON(t, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +342,7 @@ func TestBaseKeyChangesWithImageAndHugePages(t *testing.T) {
 		t.Error("key ignores huge pages")
 	}
 	other := *img
-	other.Firecracker = "/other/fc"
+	other.Files = map[string]string{"firecracker": "sha256:" + strings.Repeat("1", 64)}
 	if k == key(&other, "2M") {
 		t.Error("key ignores image")
 	}
@@ -287,19 +374,40 @@ func TestCompareSamples(t *testing.T) {
 	}
 }
 
-func fakeImage(t *testing.T, dir, version string) string {
+func fileDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// firecrackerはバージョン出力のみのスクリプト
+func fakeImage(t *testing.T, version string) string {
 	t.Helper()
-	fc := filepath.Join(dir, "firecracker-"+version)
-	script := "#!/bin/sh\ncase \"$1\" in\n--version) printf 'Firecracker " + version + "\\n\\nexiting\\n' ;;\n--snapshot-version) echo v12.0.0 ;;\nesac\n"
-	if err := os.WriteFile(fc, []byte(script), 0o755); err != nil {
+	dir := t.TempDir()
+	files := map[string][]byte{
+		"firecracker": []byte("#!/bin/sh\ncase \"$1\" in\n--version) printf 'Firecracker " + version + "\\n\\nexiting\\n' ;;\n--snapshot-version) echo v12.0.0 ;;\nesac\n"),
+		"jailer":      []byte("#!/bin/sh\n"),
+		"kernel":      []byte("kernel " + version),
+	}
+	digests := map[string]string{}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		digests[name] = fileDigest(data)
+	}
+	d, err := json.Marshal(digests)
+	if err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(dir, "image-"+version+".json")
-	img := `{"firecracker": "` + fc + `", "kernelVersion": "6.18.66", "jailPaths": ["/nix/store/aaaa-firecracker"], "config": {"machine-config": {"cpu_template": "V1N1"}}, "volumes": []}`
-	if err := os.WriteFile(p, []byte(img), 0o644); err != nil {
+	img := imageJSON(t, map[string]string{
+		"kernelVersion": `"6.18.66"`,
+		"config":        `{"boot-source": {"kernel_image_path": "kernel"}, "machine-config": {"cpu_template": "V1N1"}}`,
+		"files":         string(d),
+	})
+	if err := os.WriteFile(filepath.Join(dir, imageFile), []byte(img), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return p
+	return dir
 }
 
 func newGenManager(t *testing.T) *Manager {
@@ -307,7 +415,6 @@ func newGenManager(t *testing.T) *Manager {
 	return &Manager{
 		root:     t.TempDir(),
 		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-		opts:     Options{GCRootDir: filepath.Join(t.TempDir(), "gcroots")},
 		vms:      map[string]*vmEntry{},
 		snaps:    map[string]*Snapshot{},
 		gens:     map[string]*generation{},
@@ -316,32 +423,39 @@ func newGenManager(t *testing.T) *Manager {
 }
 
 func TestImageGenerationsRegisterAndPrune(t *testing.T) {
-	src := t.TempDir()
+	ctx := context.Background()
 	m := newGenManager(t)
-	if err := m.loadGenerations(fakeImage(t, src, "v1.0.0")); err != nil {
+	src := fakeImage(t, "v1.0.0")
+	if err := m.loadGenerations(ctx, src); err != nil {
 		t.Fatal(err)
 	}
 	old := m.current.info
 	if old.FirecrackerVersion != "v1.0.0" || old.SnapshotFormat != "v12.0.0" || old.KernelVersion != "6.18.66" ||
-		old.Arch != hostArch() || old.CPUTemplate != "V1N1" || old.StorePath != "" || len(old.ID) != 16 {
+		old.Arch != hostArch() || old.CPUTemplate != "V1N1" || old.Source != src || len(old.ID) != 16 {
 		t.Errorf("info = %+v", old)
 	}
-
-	// storeパス相当のGC root
-	old.StorePath = "/nix/store/aaaa-sandbox-image"
-	m.gens[old.ID].info = old
-	if err := m.ensureGCRoot(old); err != nil {
-		t.Fatal(err)
+	genDir := filepath.Join(m.imagesDir(), old.ID)
+	for name, mode := range map[string]os.FileMode{"firecracker": 0o755, "jailer": 0o755, "kernel": 0o644} {
+		if fi, err := os.Stat(filepath.Join(genDir, name)); err != nil || fi.Mode().Perm() != mode {
+			t.Errorf("%s: %v, %v", name, fi, err)
+		}
 	}
-	if target, err := os.Readlink(m.gcRootPath(old.ID)); err != nil || target != old.StorePath {
-		t.Errorf("gc root = %q, %v", target, err)
+	// 登録済み世代は取得元不要
+	os.Remove(filepath.Join(src, "kernel"))
+	if err := newGenManager(t).loadGenerations(ctx, src); err == nil {
+		t.Error("expected error for a missing file in a new state dir")
+	}
+	m1 := newGenManager(t)
+	m1.root = m.root
+	if err := m1.loadGenerations(ctx, src); err != nil || m1.current.info.ID != old.ID {
+		t.Errorf("reload registered generation: %v", err)
 	}
 
 	m.snaps["snap-00000001"] = &Snapshot{ID: "snap-00000001", Image: old}
 	m2 := newGenManager(t)
-	m2.root, m2.opts = m.root, m.opts
+	m2.root = m.root
 	m2.snaps = m.snaps
-	if err := m2.loadGenerations(fakeImage(t, src, "v2.0.0")); err != nil {
+	if err := m2.loadGenerations(ctx, fakeImage(t, "v2.0.0")); err != nil {
 		t.Fatal(err)
 	}
 	if len(m2.gens) != 2 || m2.current.info.ID == old.ID {
@@ -358,11 +472,8 @@ func TestImageGenerationsRegisterAndPrune(t *testing.T) {
 
 	delete(m2.snaps, "snap-00000001")
 	m2.pruneImages()
-	if _, err := os.Stat(filepath.Join(m2.imagesDir(), old.ID)); !os.IsNotExist(err) {
+	if _, err := os.Stat(genDir); !os.IsNotExist(err) {
 		t.Error("unreferenced generation kept")
-	}
-	if _, err := os.Lstat(m2.gcRootPath(old.ID)); !os.IsNotExist(err) {
-		t.Error("gc root of unreferenced generation kept")
 	}
 	if _, err := m2.genOf(old); err == nil {
 		t.Error("pruned generation still usable")
@@ -394,9 +505,9 @@ func TestJailUIDAndArgs(t *testing.T) {
 	if err := m.allocUID(b); err != nil || b.vm.UID != 900001 {
 		t.Fatalf("uid = %d, %v", b.vm.UID, err)
 	}
-	gen := &generation{img: &Image{
-		Firecracker: "/nix/store/aaaa-firecracker/bin/firecracker",
-		JailPaths:   []string{"/nix/store/aaaa-firecracker", "/nix/store/bbbb-glibc"},
+	gen := &generation{dir: "/var/lib/sandbox/images/0123456789abcdef", img: &Image{
+		Firecracker: "firecracker",
+		Jailer:      "jailer",
 		Network:     &ImageNetwork{Tap: "sbx-tap0", HostAddress: "172.16.0.1/30"},
 	}}
 	args, err := m.jailArgs(b, gen, []string{"--api-sock", "api.sock"})
@@ -405,8 +516,8 @@ func TestJailUIDAndArgs(t *testing.T) {
 	}
 	got := strings.Join(args, " ")
 	want := JailExecCommand + " -src /var/lib/sandbox/vms/vm-0000000b -root " + m.root + "/jail/firecracker/vm-0000000b/root" +
-		" -bind /nix/store/aaaa-firecracker -bind /nix/store/bbbb-glibc -- /nix/store/aaaa-firecracker/bin/jailer" +
-		" --id vm-0000000b --exec-file /nix/store/aaaa-firecracker/bin/firecracker --uid 900001 --gid 900001" +
+		" -image /var/lib/sandbox/images/0123456789abcdef -- /var/lib/sandbox/images/0123456789abcdef/jailer" +
+		" --id vm-0000000b --exec-file /var/lib/sandbox/images/0123456789abcdef/firecracker --uid 900001 --gid 900001" +
 		" --chroot-base-dir " + m.root + "/jail --cgroup-version 2 --new-pid-ns --netns /run/netns/sbx-0000000b -- --api-sock api.sock"
 	if got != want {
 		t.Errorf("args\n got %s\nwant %s", got, want)
@@ -488,7 +599,9 @@ func TestShapes(t *testing.T) {
 			t.Errorf("%q accepted", bad)
 		}
 	}
-	img, err := LoadImage(writeImage(t, `{"firecracker": "/fc", "config": {"machine-config": {"vcpu_count": 2, "mem_size_mib": 4096}}, "volumes": []}`))
+	img, err := LoadImage(writeImage(t, imageJSON(t, map[string]string{
+		"config": `{"boot-source": {"kernel_image_path": "kernel"}, "machine-config": {"vcpu_count": 2, "mem_size_mib": 4096}}`,
+	})))
 	if err != nil {
 		t.Fatal(err)
 	}

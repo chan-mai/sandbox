@@ -41,6 +41,7 @@
           inherit (self.nixosConfigurations."sandbox-${system}".config) microvm sandbox boot;
           image = pkgs.callPackage ./nix/pkgs/sandbox-image {
             runner = microvm.declaredRunner;
+            firecracker = pkgs.pkgsStatic.firecracker;
             inherit (microvm) volumes;
             kernelVersion = boot.kernelPackages.kernel.version;
             network = {

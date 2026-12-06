@@ -113,8 +113,6 @@ type Options struct {
 	Base bool
 	// 0で自動休止無効
 	IdleHibernate time.Duration
-	// 空でGC root設定無効
-	GCRootDir string
 	// VMごとにここから一意のuid/gid割当
 	JailUIDBase int
 	// イメージ既定値以外に作成を許可するvCPU数, メモリ量
@@ -172,7 +170,7 @@ func newID(prefix string) string {
 	return prefix + "-" + hex.EncodeToString(b)
 }
 
-func NewManager(imagePath string, root string, log *slog.Logger, opts Options) (*Manager, error) {
+func NewManager(ctx context.Context, imageSource string, root string, log *slog.Logger, opts Options) (*Manager, error) {
 	if opts.JailUIDBase <= 0 {
 		return nil, fmt.Errorf("invalid jail uid base %d", opts.JailUIDBase)
 	}
@@ -207,7 +205,7 @@ func NewManager(imagePath string, root string, log *slog.Logger, opts Options) (
 	if err := setNoCOW(m.snapsDir()); err != nil {
 		return nil, err
 	}
-	if err := m.loadGenerations(imagePath); err != nil {
+	if err := m.loadGenerations(ctx, imageSource); err != nil {
 		return nil, err
 	}
 	if err := m.setupCgroupParent(); err != nil {

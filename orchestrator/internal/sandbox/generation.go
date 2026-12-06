@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,13 +21,12 @@ import (
 const (
 	imageFile     = "image.json"
 	imageInfoFile = "info.json"
-	nixStoreDir   = "/nix/store/"
 )
 
 // VM, スナップショット作成時のイメージ世代
 type ImageInfo struct {
 	ID                 string    `json:"id"`
-	StorePath          string    `json:"store_path,omitempty"`
+	Source             string    `json:"source,omitempty"`
 	FirecrackerVersion string    `json:"firecracker_version"`
 	SnapshotFormat     string    `json:"snapshot_format"`
 	KernelVersion      string    `json:"kernel_version"`
@@ -45,15 +45,13 @@ type ImageStatus struct {
 type generation struct {
 	info ImageInfo
 	img  *Image
+	dir  string
 }
 
 func (m *Manager) imagesDir() string { return filepath.Join(m.root, "images") }
 
-func (m *Manager) loadGenerations(imagePath string) error {
-	if err := os.MkdirAll(m.imagesDir(), 0o755); err != nil {
-		return err
-	}
-	cur, err := m.registerImage(imagePath)
+func (m *Manager) loadGenerations(ctx context.Context, source string) error {
+	cur, err := m.registerImage(ctx, source)
 	if err != nil {
 		return err
 	}
@@ -80,18 +78,25 @@ func (m *Manager) loadGenerations(imagePath string) error {
 		}
 		m.gens[gen.info.ID] = gen
 	}
-	for _, gen := range m.gens {
-		if err := m.ensureGCRoot(gen.info); err != nil {
-			return fmt.Errorf("gc root for image %s: %w", gen.info.ID, err)
-		}
-	}
-	m.log.Info("image generations loaded", "current", cur.info.ID, "store_path", cur.info.StorePath, "generations", len(m.gens))
+	m.log.Info("image generations loaded", "current", cur.info.ID, "source", cur.info.Source, "generations", len(m.gens))
 	return nil
 }
 
-func (m *Manager) registerImage(path string) (*generation, error) {
-	raw, err := os.ReadFile(path)
+func (m *Manager) registerImage(ctx context.Context, source string) (*generation, error) {
+	src, err := openImageSource(source)
 	if err != nil {
+		return nil, err
+	}
+	return m.register(ctx, src)
+}
+
+// 同一マニフェストの世代は再取得なし
+func (m *Manager) register(ctx context.Context, src imageSource) (*generation, error) {
+	raw, err := src.manifest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(m.imagesDir(), 0o755); err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256(raw)
@@ -100,36 +105,21 @@ func (m *Manager) registerImage(path string) (*generation, error) {
 	if gen, err := loadGeneration(dir); err == nil {
 		return gen, nil
 	}
-	img, err := LoadImage(path)
+	img, err := ParseImage(raw)
 	if err != nil {
 		return nil, err
 	}
-	info := ImageInfo{
-		ID:            id,
-		StorePath:     storePathOf(path),
-		KernelVersion: img.KernelVersion,
-		Arch:          hostArch(),
-		CPUTemplate:   cpuTemplate(img.Config),
-		RegisteredAt:  time.Now().UTC(),
-	}
-	if info.FirecrackerVersion, err = firecrackerOutput(img.Firecracker, "--version"); err != nil {
-		return nil, err
-	}
-	info.FirecrackerVersion = strings.TrimPrefix(info.FirecrackerVersion, "Firecracker ")
-	if info.SnapshotFormat, err = firecrackerOutput(img.Firecracker, "--snapshot-version"); err != nil {
-		return nil, err
+	if img.Arch != hostArch() {
+		return nil, fmt.Errorf("image %s is for %s, host is %s", src, img.Arch, hostArch())
 	}
 	tmp := dir + ".tmp"
 	if err := os.RemoveAll(tmp); err != nil {
 		return nil, err
 	}
-	err = os.Mkdir(tmp, 0o755)
-	if err == nil {
-		err = os.WriteFile(filepath.Join(tmp, imageFile), raw, 0o644)
+	if err := os.Mkdir(tmp, 0o755); err != nil {
+		return nil, err
 	}
-	if err == nil {
-		err = writeJSON(filepath.Join(tmp, imageInfoFile), info)
-	}
+	info, err := m.importImage(ctx, src, img, raw, id, tmp)
 	if err == nil {
 		err = os.Rename(tmp, dir)
 	}
@@ -137,9 +127,44 @@ func (m *Manager) registerImage(path string) (*generation, error) {
 		os.RemoveAll(tmp)
 		return nil, err
 	}
-	m.log.Info("image generation registered", "id", id, "store_path", info.StorePath,
+	m.log.Info("image generation registered", "id", id, "source", info.Source,
 		"firecracker", info.FirecrackerVersion, "kernel", info.KernelVersion)
-	return &generation{info: info, img: img}, nil
+	return &generation{info: info, img: img, dir: dir}, nil
+}
+
+func (m *Manager) importImage(ctx context.Context, src imageSource, img *Image, raw []byte, id, dir string) (ImageInfo, error) {
+	for _, name := range slices.Sorted(maps.Keys(img.Files)) {
+		mode := os.FileMode(0o644)
+		if name == img.Firecracker || name == img.Jailer {
+			mode = 0o755
+		}
+		start := time.Now()
+		if err := src.fetch(ctx, name, img.Files[name], filepath.Join(dir, name), mode); err != nil {
+			return ImageInfo{}, err
+		}
+		m.log.Info("image file fetched", "id", id, "file", name, "elapsed", time.Since(start))
+	}
+	if err := os.WriteFile(filepath.Join(dir, imageFile), raw, 0o644); err != nil {
+		return ImageInfo{}, err
+	}
+	info := ImageInfo{
+		ID:            id,
+		Source:        src.String(),
+		KernelVersion: img.KernelVersion,
+		Arch:          img.Arch,
+		CPUTemplate:   cpuTemplate(img.Config),
+		RegisteredAt:  time.Now().UTC(),
+	}
+	fc := filepath.Join(dir, img.Firecracker)
+	var err error
+	if info.FirecrackerVersion, err = firecrackerOutput(fc, "--version"); err != nil {
+		return ImageInfo{}, err
+	}
+	info.FirecrackerVersion = strings.TrimPrefix(info.FirecrackerVersion, "Firecracker ")
+	if info.SnapshotFormat, err = firecrackerOutput(fc, "--snapshot-version"); err != nil {
+		return ImageInfo{}, err
+	}
+	return info, writeJSON(filepath.Join(dir, imageInfoFile), info)
 }
 
 func loadGeneration(dir string) (*generation, error) {
@@ -151,21 +176,7 @@ func loadGeneration(dir string) (*generation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &generation{info: info, img: img}, nil
-}
-
-// storeパス外は空文字, GC root対象外
-func storePathOf(path string) string {
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return ""
-	}
-	rest, ok := strings.CutPrefix(real, nixStoreDir)
-	if !ok {
-		return ""
-	}
-	name, _, _ := strings.Cut(rest, "/")
-	return nixStoreDir + name
+	return &generation{info: info, img: img, dir: dir}, nil
 }
 
 func hostArch() string {
@@ -215,30 +226,6 @@ func firecrackerOutput(bin string, flag string) (string, error) {
 	return "", fmt.Errorf("%s %s: empty output", bin, flag)
 }
 
-func (m *Manager) gcRootPath(id string) string { return filepath.Join(m.opts.GCRootDir, id) }
-
-func (m *Manager) ensureGCRoot(info ImageInfo) error {
-	if info.StorePath == "" || m.opts.GCRootDir == "" {
-		if info.StorePath == "" {
-			m.log.Warn("image is outside the nix store, no gc root", "id", info.ID)
-		}
-		return nil
-	}
-	if err := os.MkdirAll(m.opts.GCRootDir, 0o755); err != nil {
-		return err
-	}
-	link := m.gcRootPath(info.ID)
-	if cur, err := os.Readlink(link); err == nil && cur == info.StorePath {
-		return nil
-	}
-	tmp := link + ".tmp"
-	os.Remove(tmp)
-	if err := os.Symlink(info.StorePath, tmp); err != nil {
-		return err
-	}
-	return os.Rename(tmp, link)
-}
-
 // 起動可否の確認含む
 func (m *Manager) genOf(info ImageInfo) (*generation, error) {
 	m.genMu.Lock()
@@ -250,11 +237,8 @@ func (m *Manager) genOf(info ImageInfo) (*generation, error) {
 	if gen.info.Arch != hostArch() {
 		return nil, fmt.Errorf("image generation %s is for %s, host is %s: %w", info.ID, gen.info.Arch, hostArch(), ErrConflict)
 	}
-	if len(gen.img.JailPaths) == 0 {
-		return nil, fmt.Errorf("image generation %s has no jailPaths, rebuild the image: %w", info.ID, ErrConflict)
-	}
-	if _, err := os.Stat(gen.img.Firecracker); err != nil {
-		return nil, fmt.Errorf("image generation %s: firecracker missing from nix store: %w", info.ID, ErrConflict)
+	if _, err := os.Stat(filepath.Join(gen.dir, gen.img.Firecracker)); err != nil {
+		return nil, fmt.Errorf("image generation %s: firecracker missing: %w", info.ID, ErrConflict)
 	}
 	return gen, nil
 }
@@ -285,20 +269,6 @@ func (m *Manager) pruneImages() {
 		}
 		delete(m.gens, id)
 		m.log.Info("image generation removed", "id", id)
-	}
-	if m.opts.GCRootDir == "" {
-		return
-	}
-	links, err := os.ReadDir(m.opts.GCRootDir)
-	if err != nil {
-		return
-	}
-	for _, l := range links {
-		if _, ok := m.gens[l.Name()]; !ok {
-			if err := os.Remove(m.gcRootPath(l.Name())); err != nil {
-				m.log.Error("remove gc root", "name", l.Name(), "err", err)
-			}
-		}
 	}
 }
 

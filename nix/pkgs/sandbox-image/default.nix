@@ -1,78 +1,73 @@
 {
+  stdenv,
   runCommand,
   jq,
   runner,
+  firecracker,
   volumes,
   network,
   kernelVersion,
 }:
-# orchestrator用イメージ定義
+# boot_args内のstoreパスはゲスト側
 runCommand "sandbox-image"
   {
     nativeBuildInputs = [ jq ];
-    exportReferencesGraph = [
-      "graph"
-      runner
-    ];
-    volumes = builtins.toJSON (
-      map (v: {
-        inherit (v)
-          image
-          size
-          fsType
-          label
-          mkfsExtraArgs
-          ;
-      }) volumes
-    );
-    network = builtins.toJSON network;
-    passAsFile = [
-      "volumes"
-      "network"
-    ];
+    __structuredAttrs = true;
+    unsafeDiscardReferences.out = true;
+    arch = stdenv.hostPlatform.parsed.cpu.name;
+    volumes = map (v: {
+      inherit (v)
+        image
+        size
+        fsType
+        label
+        mkfsExtraArgs
+        ;
+    }) volumes;
+    inherit network;
   }
   ''
     run=${runner}/bin/microvm-run
     config=$(grep -o -- '--config-file [^ ]*' "$run" | cut -d' ' -f2)
-    firecracker=$(grep -o '/nix/store/[^ ]*/bin/firecracker' "$run" | head -n1)
-    if [ -z "$config" ] || [ -z "$firecracker" ]; then
-      echo "failed to read firecracker invocation from $run" >&2
+    if [ -z "$config" ]; then
+      echo "failed to read firecracker config from $run" >&2
+      exit 1
+    fi
+    runnerFirecracker=$(grep -o '/nix/store/[^ ]*/bin/firecracker' "$run" | head -n1)
+    if ! "$runnerFirecracker" --version | grep -qxF "Firecracker v${firecracker.version}"; then
+      echo "firecracker of the runner differs from ${firecracker.version}" >&2
       exit 1
     fi
     args='[]'
     if grep -q -- '--enable-pci' "$run"; then
       args='["--enable-pci"]'
     fi
-    # Jailer chroot内へのbind mount対象
-    roots=$( (echo "$firecracker"; jq -r '(."boot-source" | .kernel_image_path, .initrd_path), .drives[].path_on_host' "$config") \
-      | grep '^/nix/store/' | cut -d/ -f1-4 | sort -u)
-    jailPaths=$(awk -v roots="$roots" '
-      BEGIN { n = split(roots, r, "\n"); for (i = 1; i <= n; i++) queue[++qt] = r[i] }
-      { path = $0; getline; getline cnt; for (i = 1; i <= cnt; i++) { getline ref; refs[path] = refs[path] " " ref } }
-      END {
-        while (qh < qt) {
-          p = queue[++qh]
-          if (p in seen) continue
-          seen[p] = 1; print p
-          m = split(refs[p], rs, " ")
-          for (i = 1; i <= m; i++) if (!(rs[i] in seen)) queue[++qt] = rs[i]
-        }
-      }' graph | sort | jq -R . | jq -s .)
-    for r in $roots; do
-      if ! echo "$jailPaths" | jq -e --arg r "$r" 'index($r)' >/dev/null; then
-        echo "jail path $r is missing from the runner closure" >&2
-        exit 1
-      fi
-    done
+
     mkdir -p $out
+    install -m 755 ${firecracker}/bin/firecracker ${firecracker}/bin/jailer $out/
+    install -m 644 "$(jq -r '."boot-source".kernel_image_path' "$config")" $out/kernel
+    install -m 644 "$(jq -r '."boot-source".initrd_path' "$config")" $out/initrd
+    jq -r '.drives[] | select(.path_on_host | startswith("/nix/store/")) | "\(.drive_id) \(.path_on_host)"' "$config" |
+      while read -r id path; do
+        install -m 644 "$path" "$out/$id"
+      done
+    jq '."boot-source".kernel_image_path = "kernel"
+      | ."boot-source".initrd_path = "initrd"
+      | .drives |= map(if .path_on_host | startswith("/nix/store/") then .path_on_host = .drive_id else . end)' \
+      "$config" > config.json
+
+    files=$(cd $out && for f in *; do
+      jq -n --arg name "$f" --arg digest "sha256:$(sha256sum "$f" | cut -d' ' -f1)" '{($name): $digest}'
+    done | jq -s add)
     jq -n \
-      --arg firecracker "$firecracker" \
+      --arg arch "$(jq -r .arch "$NIX_ATTRS_JSON_FILE")" \
       --arg kernelVersion ${kernelVersion} \
       --argjson args "$args" \
-      --argjson jailPaths "$jailPaths" \
-      --slurpfile config "$config" \
-      --slurpfile volumes "$volumesPath" \
-      --slurpfile network "$networkPath" \
-      '{firecracker: $firecracker, args: $args, kernelVersion: $kernelVersion, jailPaths: $jailPaths, config: $config[0], volumes: $volumes[0], network: $network[0]}' \
+      --slurpfile config config.json \
+      --argjson volumes "$(jq .volumes "$NIX_ATTRS_JSON_FILE")" \
+      --argjson network "$(jq .network "$NIX_ATTRS_JSON_FILE")" \
+      --argjson files "$files" \
+      '{arch: $arch, firecracker: "firecracker", jailer: "jailer", args: $args, kernelVersion: $kernelVersion,
+        config: $config[0], volumes: $volumes, network: $network, files: $files}' \
       > $out/image.json
   ''

@@ -21,6 +21,8 @@ const (
 	snapshotTmpDir  = "snapshot.tmp"
 	// jailer規約: <exec名>.pid
 	jailPIDFile = "firecracker.pid"
+	// chroot内, 世代ディレクトリを読取専用でマウント
+	jailImageDir = "/image"
 )
 
 func (m *Manager) jailBase() string { return filepath.Join(m.root, "jail") }
@@ -91,20 +93,16 @@ func (m *Manager) jailArgs(e *vmEntry, gen *generation, fcArgs []string) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	args := []string{JailExecCommand, "-src", e.dir, "-root", m.jailRoot(e.vm.ID)}
-	for _, p := range gen.img.JailPaths {
-		args = append(args, "-bind", p)
-	}
-	jailer := filepath.Join(filepath.Dir(gen.img.Firecracker), "jailer")
-	args = append(args, "--", jailer,
+	args := []string{JailExecCommand, "-src", e.dir, "-root", m.jailRoot(e.vm.ID), "-image", gen.dir,
+		"--", filepath.Join(gen.dir, gen.img.Jailer),
 		"--id", e.vm.ID,
-		"--exec-file", gen.img.Firecracker,
+		"--exec-file", filepath.Join(gen.dir, gen.img.Firecracker),
 		"--uid", strconv.Itoa(e.vm.UID),
 		"--gid", strconv.Itoa(e.vm.UID),
 		"--chroot-base-dir", m.jailBase(),
 		"--cgroup-version", "2",
 		"--new-pid-ns",
-	)
+	}
 	args = append(args, cg...)
 	if gen.img.Network != nil {
 		args = append(args, "--netns", filepath.Join("/run/netns", netnsName(e.vm.ID)))
@@ -146,24 +144,21 @@ func pidRunning(pid int) bool {
 	return i >= 0 && i+2 < len(stat) && stat[i+2] != 'Z'
 }
 
-type stringList []string
-
-func (l *stringList) String() string     { return strings.Join(*l, ",") }
-func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
-
 // 専用mount namespace内で実行, firecracker終了時にマウント消滅
 func RunJailExec(args []string) error {
 	fs := flag.NewFlagSet(JailExecCommand, flag.ContinueOnError)
 	src := fs.String("src", "", "vm directory used as the chroot root")
 	root := fs.String("root", "", "chroot root path expected by jailer")
-	var binds stringList
-	fs.Var(&binds, "bind", "nix store path bind mounted read-only at the same path in the chroot")
+	image := fs.String("image", "", "image generation directory bind mounted read-only at "+jailImageDir+" in the chroot")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	cmd := fs.Args()
-	if *src == "" || *root == "" || len(cmd) == 0 {
-		return errors.New("usage: jail-exec -src DIR -root DIR [-bind PATH]... -- JAILER ARGS...")
+	if *src == "" || *root == "" || *image == "" || len(cmd) == 0 {
+		return errors.New("usage: jail-exec -src DIR -root DIR -image DIR -- JAILER ARGS...")
+	}
+	if !filepath.IsAbs(*image) || filepath.Clean(*image) != *image {
+		return fmt.Errorf("image path %q is not a clean absolute path", *image)
 	}
 	if err := os.MkdirAll(*root, 0o700); err != nil {
 		return err
@@ -171,13 +166,8 @@ func RunJailExec(args []string) error {
 	if err := syscall.Mount(*src, *root, "", syscall.MS_BIND, ""); err != nil {
 		return fmt.Errorf("bind %s: %w", *src, err)
 	}
-	for _, p := range binds {
-		if !strings.HasPrefix(p, nixStoreDir) || filepath.Clean(p) != p {
-			return fmt.Errorf("bind path %q is not a nix store path", p)
-		}
-		if err := bindReadOnly(p, filepath.Join(*root, p)); err != nil {
-			return err
-		}
+	if err := bindReadOnly(*image, filepath.Join(*root, jailImageDir)); err != nil {
+		return err
 	}
 	return syscall.Exec(cmd[0], cmd, os.Environ())
 }

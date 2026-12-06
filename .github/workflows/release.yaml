@@ -12,6 +12,11 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+env:
+  IMAGE_REPO: ghcr.io/chan-mai/sandbox-image
+  IMAGE_SOURCE: https://github.com/chan-mai/sandbox
+  IMAGE_ARTIFACT_TYPE: application/vnd.chan-mai.sandbox.image.v1
+
 jobs:
   sdk:
     runs-on: ubuntu-latest
@@ -31,13 +36,143 @@ jobs:
       - run: npm run format:check
       - run: npm test
 
+  orchestrator:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: orchestrator
+    env:
+      CGO_ENABLED: 0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: orchestrator/go.mod
+          cache-dependency-path: orchestrator/go.sum
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test ./...
+
+  plan:
+    needs: [sdk, orchestrator]
+    runs-on: ubuntu-latest
+    permissions:
+      # dry-run時のgit push権限確認用
+      contents: write
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - id: plan
+        run: npx semantic-release --dry-run
+        env:
+          RELEASE_PLAN: '1'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  binary:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        goarch: [amd64, arm64]
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      CGO_ENABLED: 0
+      GOOS: linux
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: orchestrator/go.mod
+          cache-dependency-path: orchestrator/go.sum
+      - run: go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$RUNNER_TEMP/orchestrator" .
+        working-directory: orchestrator
+      - run: |
+          mkdir dist
+          tar -czf "dist/orchestrator-$VERSION-linux-$GOARCH.tar.gz" -C "$RUNNER_TEMP" orchestrator -C "$GITHUB_WORKSPACE" LICENSE
+      - uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: binary-${{ matrix.goarch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  image:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        include:
+          - system: x86_64-linux
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      # ゲストのclosureとstore diskの展開先
+      - run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost
+          df -h /
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32.1.0
+      - run: nix build --print-build-logs '.#packages.${{ matrix.system }}.image'
+      - uses: oras-project/setup-oras@v2.0.4
+      - run: oras login ghcr.io -u "${{ github.actor }}" --password-stdin <<< "${{ secrets.GITHUB_TOKEN }}"
+      # タグはリリース時のインデックスのみ
+      - id: push
+        working-directory: result
+        run: |
+          files=()
+          for f in *; do files+=("$f:application/octet-stream"); done
+          digest=$(oras push --format json \
+            --artifact-type "$IMAGE_ARTIFACT_TYPE" \
+            --artifact-platform '${{ matrix.platform }}' \
+            --annotation "org.opencontainers.image.source=$IMAGE_SOURCE" \
+            "$IMAGE_REPO" "${files[@]}" | jq -r .digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "$digest" > "$RUNNER_TEMP/${{ matrix.system }}"
+      - uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_REPO }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: image-digest-${{ matrix.system }}
+          path: ${{ runner.temp }}/${{ matrix.system }}
+          if-no-files-found: error
+
   release:
-    needs: sdk
+    needs: [plan, binary, image]
+    if: needs.plan.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
       issues: write
       pull-requests: write
+      packages: write
       # npmのtrusted publishing用OIDCトークン
       id-token: write
     steps:
@@ -57,6 +192,21 @@ jobs:
       # prepackのビルド用
       - run: npm ci
         working-directory: sdk/typescript
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: binary-*
+          path: dist
+          merge-multiple: true
+      - run: sha256sum -- *.tar.gz > SHA256SUMS
+        working-directory: dist
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: image-digest-*
+          path: image-digests
+          merge-multiple: true
+      - uses: oras-project/setup-oras@v2.0.4
+      - run: oras login ghcr.io -u "${{ github.actor }}" --password-stdin <<< "${{ secrets.GITHUB_TOKEN }}"
       - run: npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}

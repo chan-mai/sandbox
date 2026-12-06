@@ -131,21 +131,49 @@ SDKは用途ごとに最小限のスコープを持つアクセストークン�
 - `/dev/kvm`
 - root権限
 - btrfs上に配置された`-state-dir`
-- Nix
+- `PATH`上に配置された`btrfs-progs`、`e2fsprogs`、`iproute2`、`nftables`、`procps`の各パッケージが提供するコマンド
+- 初回起動時のOCIレジストリ(`ghcr.io`)への接続
 
 ### 手順
+
+初回起動時にAPIトークンが自動生成され、`<state-dir>/api-token`(既定: `/var/lib/sandbox/api-token`)にパーミッション`0600`で保存されます。
+
+#### GitHubのリリースからの取得
+
+[GitHubのリリース](https://github.com/chan-mai/sandbox/releases)から、アーキテクチャに合う`orchestrator-<バージョン>-linux-<amd64またはarm64>.tar.gz`をダウンロードして展開します。
+
+```sh
+sudo ./orchestrator -image ghcr.io/chan-mai/sandbox-image:<バージョン> -shapes 2x2048,4x8192
+```
+
+orchestratorのバージョンとゲストのイメージのバージョンには、同じリリースのものを指定してください。
+
+#### Nixでのビルド
 
 ```sh
 nix build github:chan-mai/sandbox#orchestrator
 sudo ./result/bin/orchestrator -shapes 2x2048,4x8192
 ```
 
-Nixパッケージのorchestratorには、ゲストのイメージ定義(`image.json`)を指定する`-image`オプションがあらかじめ設定されています。初回起動時にAPIトークンが自動生成され、`<state-dir>/api-token`(既定: `/var/lib/sandbox/api-token`)にパーミッション`0600`で保存されます。
+Nixパッケージのorchestratorには、同じリビジョンでビルドしたゲストのイメージのディレクトリを指定する`-image`オプションがあらかじめ設定されています。
+
+### ゲストのイメージ
+
+ゲストのイメージは、カーネル、initrd、ゲストの`/nix/store`を格納したstore disk、静的リンクの`firecracker`と`jailer`、これらのファイルのsha256を記録したマニフェスト(`image.json`)で構成されます。
+
+`-image`には、`/`または`.`で始まるローカルのディレクトリのパスか、タグまたはダイジェストを含むOCI参照を指定します。
+
+orchestratorは起動時に`-image`のイメージを取り込みます。取り込み時には各ファイルのsha256を検証し、検証後のファイルを`<state-dir>/images/<ID>`に保存します。
+
+`-image`を別のイメージに変更して起動すると、新規VMには新しいイメージが使用されます。以前のイメージは、そのイメージで作成したVMまたはスナップショットが存在する間は保持されます。
+
+非公開のレジストリを使用する場合は、orchestratorを実行するユーザの`docker login`の認証情報(`~/.docker/config.json`)が使用されます。
 
 ### 主なオプション
 
 | オプション | 既定値 | 説明 |
 | --- | --- | --- |
+| `-image` | なし(Nixパッケージでは設定済み) | ゲストのイメージ(ローカルのディレクトリまたはOCI参照)。必須 |
 | `-listen` | `127.0.0.1:7070` | HTTP APIの待ち受けアドレス |
 | `-state-dir` | `/var/lib/sandbox` | VMおよびスナップショットのデータ保存先(btrfs上) |
 | `-token-file` | `<state-dir>/api-token` | APIトークンファイルのパス |

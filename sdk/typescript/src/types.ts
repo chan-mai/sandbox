@@ -7,7 +7,7 @@ export type Shape = {
 
 export type ImageInfo = {
 	id: string;
-	store_path?: string;
+	source?: string;
 	firecracker_version: string;
 	snapshot_format: string;
 	kernel_version: string;

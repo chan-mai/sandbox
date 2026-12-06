@@ -18,7 +18,9 @@ buildGoModule {
     fileset = ../../../orchestrator;
   };
 
-  vendorHash = null;
+  vendorHash = "sha256-kanr+ESIkAn6l2zhx6VUQPcrlbcuF4JCAQYNrGy0oJA=";
+
+  env.CGO_ENABLED = 0;
 
   nativeBuildInputs = [ makeWrapper ];
 
@@ -32,7 +34,7 @@ buildGoModule {
           nftables
           procps
         ]
-      } ${lib.optionalString (image != null) "--add-flags -image=${image}/image.json"}
+      } ${lib.optionalString (image != null) "--add-flags -image=${image}"}
   '';
 
   meta = {
