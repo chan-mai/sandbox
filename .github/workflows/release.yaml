@@ -156,7 +156,7 @@ jobs:
         with:
           name: ${{ vars.CACHIX_CACHE }}
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-          pushFilter: '(-sandbox-image|-microvm-store-disk\.erofs|-compiler-rt-src-.*|-vendor)$'
+          pushFilter: '(-sandbox-image|-microvm-store-disk\.erofs|-firecracker-sandbox\.json|-microvm-firecracker-sandbox|-microvm-sandbox-microvm-run|-compiler-rt-src-.*|-vendor)$'
       - run: nix build --print-build-logs '.#packages.${{ matrix.system }}.image'
       - uses: oras-project/setup-oras@v2.0.4
       - run: oras login ghcr.io -u "${{ github.actor }}" --password-stdin <<< "${{ secrets.GITHUB_TOKEN }}"
