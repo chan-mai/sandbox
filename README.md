@@ -218,7 +218,7 @@ orchestratorのHTTP APIから、VM、スナップショット、アクセスト�
 | POST | `/v1/vms/{id}/ports/{port}/access` | プレビュー用アクセストークンとURLの発行(`preview`スコープ) |
 | GET | `/v1/images` | イメージの一覧取得 |
 
-- `POST /v1/vms`: リクエストボディに`vcpus`、`memory_mib`、`idle_timeout`を指定できます。クエリパラメータ`wait=ready`を付けるとVMの起動完了まで待機してから応答し、`timeout`で待機時間の上限を指定できます。
+- `POST /v1/vms`: リクエストボディに`name`、`vcpus`、`memory_mib`、`idle_timeout`を指定できます。クエリパラメータ`wait=ready`を付けるとVMの起動完了まで待機してから応答し、`timeout`で待機時間の上限を指定できます。
 - `POST /v1/vms/{id}/access`: クエリパラメータ`ttl`で有効期限(既定: `1h`、最大: `24h`)、`scopes`で付与するスコープ(カンマ区切り、省略時は全スコープ)を指定できます。レスポンスには`token`、`expires_at`、`scopes`に加え、付与されたスコープに応じた`desktop_url`、`cdp_url`、`agent_url`が含まれます。
 
 ### アクセストークンのスコープ

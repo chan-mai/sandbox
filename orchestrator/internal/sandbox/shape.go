@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // 作成後変更不可, スナップショット復帰時は元VMの値
@@ -83,6 +85,8 @@ type CreateOptions struct {
 	Shape *Shape
 	// 秒, nil時は-idle-hibernate, 0で自動休止無効
 	IdleTimeout *int
+	// 空で名前なし
+	Name string
 }
 
 const maxIdleTimeout = 7 * 24 * time.Hour
@@ -107,6 +111,21 @@ func (m *Manager) resolveShape(o CreateOptions) (Shape, error) {
 func validateIdleTimeout(v *int) error {
 	if v != nil && (*v < 0 || time.Duration(*v)*time.Second > maxIdleTimeout) {
 		return fmt.Errorf("idle_timeout must be between 0 and %d seconds: %w", int(maxIdleTimeout.Seconds()), ErrInvalid)
+	}
+	return nil
+}
+
+const maxNameLength = 64
+
+func validateName(name string) error {
+	if !utf8.ValidString(name) || utf8.RuneCountInString(name) > maxNameLength {
+		return fmt.Errorf("name must be valid UTF-8 of at most %d characters: %w", maxNameLength, ErrInvalid)
+	}
+	if strings.TrimSpace(name) != name {
+		return fmt.Errorf("name must not have leading or trailing whitespace: %w", ErrInvalid)
+	}
+	if strings.ContainsFunc(name, unicode.IsControl) {
+		return fmt.Errorf("name must not contain control characters: %w", ErrInvalid)
 	}
 	return nil
 }

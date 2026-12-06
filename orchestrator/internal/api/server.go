@@ -62,9 +62,10 @@ func New(m *sandbox.Manager, auth *Auth, log *slog.Logger, previewDomain string)
 }
 
 type createRequest struct {
-	VCPUs       *int `json:"vcpus"`
-	MemoryMiB   *int `json:"memory_mib"`
-	IdleTimeout *int `json:"idle_timeout"`
+	VCPUs       *int   `json:"vcpus"`
+	MemoryMiB   *int   `json:"memory_mib"`
+	IdleTimeout *int   `json:"idle_timeout"`
+	Name        string `json:"name"`
 }
 
 // 本文なし時は既定値, 片方のみ指定時は残りに既定値
@@ -76,7 +77,7 @@ func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request) (sandbox.C
 		writeJSON(w, http.StatusBadRequest, errorBody("invalid request body: "+err.Error()))
 		return sandbox.CreateOptions{}, false
 	}
-	o := sandbox.CreateOptions{IdleTimeout: req.IdleTimeout}
+	o := sandbox.CreateOptions{IdleTimeout: req.IdleTimeout, Name: req.Name}
 	if req.VCPUs != nil || req.MemoryMiB != nil {
 		shape := s.m.DefaultShape()
 		if req.VCPUs != nil {

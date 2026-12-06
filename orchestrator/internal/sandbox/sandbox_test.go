@@ -641,6 +641,19 @@ func TestIdleTimeoutOf(t *testing.T) {
 	}
 }
 
+func TestValidateName(t *testing.T) {
+	for _, ok := range []string{"", "web server", "開発用", strings.Repeat("a", 64), strings.Repeat("あ", 64)} {
+		if err := validateName(ok); err != nil {
+			t.Errorf("validateName(%q) = %v", ok, err)
+		}
+	}
+	for _, bad := range []string{" a", "a ", "a\nb", "a\x00b", strings.Repeat("a", 65), "\xff"} {
+		if !errors.Is(validateName(bad), ErrInvalid) {
+			t.Errorf("validateName(%q) accepted", bad)
+		}
+	}
+}
+
 func TestCgroupArgs(t *testing.T) {
 	m := newGenManager(t)
 	m.opts.CgroupParent = "sandbox"

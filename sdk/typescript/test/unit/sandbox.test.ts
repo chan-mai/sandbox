@@ -95,6 +95,7 @@ beforeEach(async () => {
 			return json(201, { url: 'http://p3000-vm-0123abcd.localhost/?access_token=t', token: 't', expires_at: '2026-12-05T01:00:00Z' });
 		}
 		if (path === '/v1/snapshots' && req.method === 'GET') return json(200, [{ id: 'snap-0000000a' }]);
+		if (path === '/v1/snapshots/snap-0000000a/restore' && req.method === 'POST') return json(201, vm);
 		if (path === '/v1/snapshots/snap-0000000a' && req.method === 'GET') return json(200, { id: 'snap-0000000a' });
 		if (path === '/v1/snapshots/snap-0000000a' && req.method === 'DELETE') {
 			res.writeHead(204).end();
@@ -117,13 +118,20 @@ afterEach(() => {
 describe('Sandbox', () => {
 	const client = () => new Client({ apiURL: base + '/', apiToken: 'api-secret' });
 
-	it('vCPU数, メモリ量, 自動休止時間, 起動完了待ちを指定して作成', async () => {
-		const sb = await Sandbox.create({ client: client(), cpu: 4, memory: 4096, idleTimeout: 300, readyTimeout: 5000 });
+	it('vCPU数, メモリ量, 自動休止時間, 名前, 起動完了待ちを指定して作成', async () => {
+		const sb = await Sandbox.create({ client: client(), cpu: 4, memory: 4096, idleTimeout: 300, name: 'dev', readyTimeout: 5000 });
 		expect(sb.id).toBe('vm-0123abcd');
 		const r = requests[0]!;
 		expect(r.url).toBe('/v1/vms?wait=ready&timeout=5000ms');
 		expect(r.authorization).toBe('Bearer api-secret');
-		expect(JSON.parse(r.body)).toEqual({ vcpus: 4, memory_mib: 4096, idle_timeout: 300 });
+		expect(JSON.parse(r.body)).toEqual({ vcpus: 4, memory_mib: 4096, idle_timeout: 300, name: 'dev' });
+	});
+
+	it('自動休止時間と名前を指定してスナップショットから復元', async () => {
+		const sb = await Sandbox.restore('snap-0000000a', { client: client(), idleTimeout: 0, name: 'fork' });
+		expect(sb.id).toBe('vm-0123abcd');
+		expect(requests[0]?.url).toBe('/v1/snapshots/snap-0000000a/restore?wait=ready&timeout=120000ms');
+		expect(JSON.parse(requests[0]?.body ?? '')).toEqual({ idle_timeout: 0, name: 'fork' });
 	});
 
 	it('Agent用アクセストークンを1つ発行して共有', async () => {

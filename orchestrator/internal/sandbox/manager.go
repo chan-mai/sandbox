@@ -62,6 +62,7 @@ const (
 
 type VM struct {
 	ID         string    `json:"id"`
+	Name       string    `json:"name,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	SnapshotID string    `json:"snapshot_id,omitempty"`
 	PID        int       `json:"pid,omitempty"`
@@ -343,7 +344,10 @@ func (m *Manager) Create(ctx context.Context, o CreateOptions) (VMStatus, error)
 	if err := validateIdleTimeout(o.IdleTimeout); err != nil {
 		return VMStatus{}, err
 	}
-	nv := newVM{image: m.current.info, shape: shape, idleTimeout: o.IdleTimeout}
+	if err := validateName(o.Name); err != nil {
+		return VMStatus{}, err
+	}
+	nv := newVM{image: m.current.info, shape: shape, idleTimeout: o.IdleTimeout, name: o.Name}
 	m.baseMu.Lock()
 	base := m.bases[shape.String()]
 	m.baseMu.Unlock()
@@ -405,6 +409,9 @@ func (m *Manager) Restore(ctx context.Context, snapID string, o CreateOptions) (
 	if err := validateIdleTimeout(o.IdleTimeout); err != nil {
 		return VMStatus{}, err
 	}
+	if err := validateName(o.Name); err != nil {
+		return VMStatus{}, err
+	}
 	m.snapMu.RLock()
 	defer m.snapMu.RUnlock()
 	snap, ok := m.snaps[snapID]
@@ -415,7 +422,7 @@ func (m *Manager) Restore(ctx context.Context, snapID string, o CreateOptions) (
 	if err != nil {
 		return VMStatus{}, err
 	}
-	nv := newVM{snapID: snapID, image: snap.Image, shape: snap.Shape, idleTimeout: o.IdleTimeout}
+	nv := newVM{snapID: snapID, image: snap.Image, shape: snap.Shape, idleTimeout: o.IdleTimeout, name: o.Name}
 	return m.restoreFrom(ctx, filepath.Join(m.snapsDir(), snapID), gen, nv)
 }
 
@@ -425,6 +432,7 @@ type newVM struct {
 	image       ImageInfo
 	shape       Shape
 	idleTimeout *int
+	name        string
 }
 
 func (m *Manager) restoreFrom(ctx context.Context, sdir string, gen *generation, nv newVM) (VMStatus, error) {
@@ -509,6 +517,7 @@ func (m *Manager) newVMDir(nv newVM) (*vmEntry, error) {
 	}
 	e := &vmEntry{vm: VM{
 		ID:          id,
+		Name:        nv.name,
 		CreatedAt:   time.Now().UTC(),
 		SnapshotID:  nv.snapID,
 		BaseBuilder: nv.baseBuilder,

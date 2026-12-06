@@ -19,6 +19,7 @@ export type ImageInfo = {
 // GET /v1/vms/{id}の応答
 export type SandboxInfo = {
 	id: string;
+	name?: string;
 	created_at: string;
 	snapshot_id?: string;
 	state: SandboxState;
@@ -44,12 +45,15 @@ export type CreateOptions = {
 	memory?: number;
 	// 秒, 0で自動休止無効, 省略時はorchestrator既定値
 	idleTimeout?: number;
+	// 64文字以内, 前後の空白不可
+	name?: string;
 	// 起動完了待ち上限, ミリ秒
 	readyTimeout?: number;
 };
 
 export type RestoreOptions = {
 	idleTimeout?: number;
+	name?: string;
 	readyTimeout?: number;
 };
 

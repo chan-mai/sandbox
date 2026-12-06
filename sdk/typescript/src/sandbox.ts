@@ -76,17 +76,20 @@ export class Sandbox {
 
 	static async create(opts: CreateOptions & SandboxOptions = {}): Promise<Sandbox> {
 		const client = clientOf(opts);
-		const body: Record<string, number> = {};
+		const body: Record<string, number | string> = {};
 		if (opts.cpu !== undefined) body.vcpus = opts.cpu;
 		if (opts.memory !== undefined) body.memory_mib = opts.memory;
 		if (opts.idleTimeout !== undefined) body.idle_timeout = opts.idleTimeout;
+		if (opts.name !== undefined) body.name = opts.name;
 		const info = await client.api<SandboxInfo>('POST', '/v1/vms', body, readyQuery(opts.readyTimeout));
 		return new Sandbox(client, info);
 	}
 
 	static async restore(snapshotId: string, opts: RestoreOptions & SandboxOptions = {}): Promise<Sandbox> {
 		const client = clientOf(opts);
-		const body = opts.idleTimeout === undefined ? {} : { idle_timeout: opts.idleTimeout };
+		const body: Record<string, number | string> = {};
+		if (opts.idleTimeout !== undefined) body.idle_timeout = opts.idleTimeout;
+		if (opts.name !== undefined) body.name = opts.name;
 		const info = await client.api<SandboxInfo>(
 			'POST',
 			`/v1/snapshots/${encodeURIComponent(snapshotId)}/restore`,
