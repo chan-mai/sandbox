@@ -1,0 +1,109 @@
+<script setup lang="ts">
+import type { SandboxInfo, SnapshotInfo } from '@chan-mai/sandbox';
+
+const snapshots = ref<SnapshotInfo[]>();
+const deleting = ref<SnapshotInfo>();
+const busy = ref<string>();
+const rows = ref<HTMLElement>();
+const toast = useToast();
+
+const { refresh } = usePolling(async () => {
+	const first = snapshots.value === undefined;
+	snapshots.value = (await api<SnapshotInfo[]>('/v1/snapshots')).toSorted((a, b) => b.created_at.localeCompare(a.created_at));
+	if (first) {
+		await nextTick();
+		if (rows.value !== undefined) {
+			staggerIn(rows.value.children);
+		}
+	}
+}, 10000);
+
+async function restore(s: SnapshotInfo): Promise<void> {
+	busy.value = s.id;
+	try {
+		const vm = await api<SandboxInfo>(`/v1/snapshots/${encodeURIComponent(s.id)}/restore`, { method: 'POST', body: {} });
+		await navigateTo(`/machines/${vm.id}`);
+	} catch (err) {
+		toast.error(err);
+	} finally {
+		busy.value = undefined;
+	}
+}
+
+async function confirmDelete(): Promise<void> {
+	const s = deleting.value;
+	if (s === undefined) {
+		return;
+	}
+	busy.value = s.id;
+	try {
+		await api(`/v1/snapshots/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+		toast.info(`Snapshot ${s.id} deleted`);
+		deleting.value = undefined;
+		await refresh();
+	} catch (err) {
+		toast.error(err);
+	} finally {
+		busy.value = undefined;
+	}
+}
+</script>
+
+<template>
+	<div class="flex flex-col gap-5 p-6">
+		<PageHeader title="Snapshots" :count="snapshots?.length" />
+		<div class="rounded-2xl border border-line">
+			<table class="w-full border-collapse text-left">
+				<thead class="text-[11px] tracking-wider text-subtle uppercase">
+					<tr class="border-b border-line">
+						<th class="px-4 py-2.5 font-medium">ID</th>
+						<th class="px-4 py-2.5 font-medium">Machine</th>
+						<th class="px-4 py-2.5 font-medium">Resources</th>
+						<th class="px-4 py-2.5 font-medium">Image</th>
+						<th class="px-4 py-2.5 font-medium">Created</th>
+						<th class="w-40" />
+					</tr>
+				</thead>
+				<tbody ref="rows">
+					<tr v-for="s in snapshots" :key="s.id" class="border-b border-line last:border-0">
+						<td class="px-4 py-3 font-mono font-medium">{{ s.id }}</td>
+						<td class="px-4 py-3 font-mono text-muted">
+							<NuxtLink :to="`/machines/${s.vm_id}`" class="hover:text-fg">{{ s.vm_id }}</NuxtLink>
+						</td>
+						<td class="px-4 py-3"><ShapeBadges :shape="s.shape" /></td>
+						<td class="px-4 py-3 font-mono text-muted">{{ s.image.id }}</td>
+						<td class="px-4 py-3 text-muted">{{ formatRelative(s.created_at) }}</td>
+						<td class="px-4 py-3">
+							<div class="flex justify-end gap-2">
+								<AppButton icon="lucide:rotate-ccw" :disabled="busy !== undefined" @click="restore(s)">Restore</AppButton>
+								<button
+									type="button"
+									class="grid size-7 place-items-center rounded-lg text-muted hover:bg-danger/15 hover:text-danger"
+									aria-label="Delete snapshot"
+									:disabled="busy !== undefined"
+									@click="deleting = s"
+								>
+									<Icon name="lucide:trash-2" class="size-4" />
+								</button>
+							</div>
+						</td>
+					</tr>
+				</tbody>
+			</table>
+			<p v-if="snapshots?.length === 0" class="px-4 py-10 text-center text-muted">No snapshots yet.</p>
+			<p v-if="snapshots === undefined" class="flex justify-center px-4 py-10 text-muted">
+				<Icon name="lucide:loader-circle" class="size-5 animate-spin" />
+			</p>
+		</div>
+		<ConfirmDialog
+			:open="deleting !== undefined"
+			title="Delete snapshot"
+			confirm-label="Delete"
+			:pending="busy !== undefined"
+			@close="deleting = undefined"
+			@confirm="confirmDelete"
+		>
+			<span class="font-mono text-fg">{{ deleting?.id }}</span> is deleted permanently.
+		</ConfirmDialog>
+	</div>
+</template>

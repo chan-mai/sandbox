@@ -1,0 +1,45 @@
+@layer theme, base, components, utilities;
+
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'kiso.css' layer(base);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+@theme {
+	--font-sans: 'Inter', 'Noto Sans JP', sans-serif;
+	--font-mono: 'JetBrains Mono', monospace;
+
+	--color-canvas: oklch(0.955 0 0);
+	--color-panel: oklch(1 0 0);
+	--color-raised: oklch(0.96 0 0);
+	--color-line: oklch(0.9 0 0);
+	--color-fg: oklch(0.22 0 0);
+	--color-muted: oklch(0.47 0 0);
+	--color-subtle: oklch(0.6 0 0);
+	--color-accent: oklch(0.45 0.19 268);
+	--color-ok: oklch(0.55 0.15 150);
+	--color-warn: oklch(0.6 0.14 70);
+	--color-danger: oklch(0.56 0.21 25);
+}
+
+@layer base {
+	:root {
+		color-scheme: light;
+		/* スクロールはmain内, kiso.cssのgutter解除 */
+		scrollbar-gutter: auto;
+		background-color: var(--color-canvas);
+		color: var(--color-fg);
+		font-family: var(--font-sans);
+		font-size: 14px;
+	}
+
+	:where(button, input, select, textarea) {
+		border: 0 solid;
+		background-color: transparent;
+		color: inherit;
+		font: inherit;
+	}
+
+	:where(button) {
+		padding: 0;
+	}
+}
