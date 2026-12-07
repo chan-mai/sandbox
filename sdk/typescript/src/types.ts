@@ -110,8 +110,11 @@ export type SavedEgressPolicy = {
 
 export type EgressLogEntry = {
 	time: string;
-	protocol: 'http' | 'https' | 'tls' | 'dns';
+	protocol: 'http' | 'https' | 'tls' | 'dns' | 'tcp' | 'udp' | 'icmp';
 	host: string;
+	// tcp, udpの宛先ポート
+	port?: number;
+	// HTTPメソッド, DNSの問い合わせ種別, ICMPタイプ
 	method?: string;
 	path?: string;
 	decision: 'allow' | 'deny';

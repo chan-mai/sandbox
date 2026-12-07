@@ -236,6 +236,20 @@ table ip %[1]s {
   }
   chain %[11]s {
   }
+  chain %[12]s {
+    limit rate 20/second burst 40 packets log prefix "%[16]s" group %[13]d snaplen %[14]d
+    accept
+  }
+  chain denied {
+    limit rate 20/second burst 40 packets log prefix "%[17]s" group %[13]d snaplen %[14]d
+    meta l4proto tcp reject with tcp reset
+    reject with icmp type admin-prohibited
+  }
+  chain blocked {
+    limit rate 20/second burst 40 packets log prefix "%[18]s" group %[13]d snaplen %[14]d
+    meta l4proto tcp reject with tcp reset
+    reject with icmp type admin-prohibited
+  }
   chain prerouting {
     type nat hook prerouting priority dstnat; policy accept;
     iifname "%[3]s" tcp dport 80 dnat to %[5]s:%[7]d
@@ -247,18 +261,19 @@ table ip %[1]s {
     type filter hook forward priority filter; policy drop;
     ct state established,related accept
     iifname "%[3]s" oifname "%[4]s" ct status dnat accept
+    iifname "%[3]s" ip daddr { %[15]s } goto blocked
     iifname "%[3]s" oifname "%[4]s" jump %[11]s
-    iifname "%[3]s" oifname "%[4]s" ip daddr . meta l4proto . th dport @%[2]s accept
-    iifname "%[3]s" oifname "%[4]s" ip daddr . icmp type @%[10]s accept
-    iifname "%[3]s" meta l4proto tcp reject with tcp reset
-    iifname "%[3]s" reject with icmp type admin-prohibited
+    iifname "%[3]s" oifname "%[4]s" ip daddr . meta l4proto . th dport @%[2]s goto %[12]s
+    iifname "%[3]s" oifname "%[4]s" ip daddr . icmp type @%[10]s goto %[12]s
+    iifname "%[3]s" goto denied
   }
   chain postrouting {
     type nat hook postrouting priority srcnat; policy accept;
     oifname "%[4]s" masquerade
   }
 }
-`, egress.NetnsTable, egress.L4AllowSet, nw.Tap, nsVeth, host, tapHost.Addr(), egress.HTTPPort, egress.HTTPSPort, egress.DNSPort, egress.ICMPAllowSet, egress.StaticChain), "ip", "netns", "exec", ns, "nft", "-f", "-")
+`, egress.NetnsTable, egress.L4AllowSet, nw.Tap, nsVeth, host, tapHost.Addr(), egress.HTTPPort, egress.HTTPSPort, egress.DNSPort, egress.ICMPAllowSet, egress.StaticChain,
+		egress.AllowedChain, egress.NFLogGroup, egress.NFLogSnaplen, blockedPrefixes(), egress.NFLogAllow, egress.NFLogDeny, egress.NFLogBlocked), "ip", "netns", "exec", ns, "nft", "-f", "-")
 }
 
 func (m *Manager) egressNetwork(e *vmEntry) egress.VMNetwork {
@@ -281,4 +296,12 @@ func (m *Manager) teardownNetwork(e *vmEntry) {
 	if err := run("ip", "netns", "del", ns); err != nil {
 		m.log.Error("delete network namespace", "netns", ns, "err", err)
 	}
+}
+
+func blockedPrefixes() string {
+	out := make([]string, len(egress.BlockedPrefixes))
+	for i, p := range egress.BlockedPrefixes {
+		out[i] = p.String()
+	}
+	return strings.Join(out, ", ")
 }

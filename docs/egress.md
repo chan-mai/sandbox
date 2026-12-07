@@ -119,8 +119,9 @@ VM内にクレデンシャルを置かずに外部APIを利用できるように
   確立済みの接続は維持されます。
 - `tcp`, `udp`, `icmp`の通信の内容は検査されません。
   たとえば22番ポートを許可すると、SSH以外の通信も許可されます。
-- 監査ログに記録される対象は`tcp`, `udp`, `icmp`のルールに関するDNSの問い合わせに限定されます。
-  接続ごとの記録は行われません。
+- `tcp`, `udp`, `icmp`の通信では、新しい接続の許可と拒否が監査ログに記録されます。
+  新しい接続とはTCPの接続開始と、UDPとICMPの新しい通信です。
+  `tcp`, `udp`, `icmp`のルールに関するDNSの問い合わせも監査ログに記録されます。
 - `tcp`では53, 80, 443番, `udp`では53, 443番を含むポートや範囲を指定できません。
   DNS, HTTP, HTTPSの通信をegressプロキシ経由に限定するためです。
   UDP 443番を除外する理由はQUIC(HTTP/3)によるHTTPSの判定の回避を防ぐためです。
@@ -137,6 +138,15 @@ VM内にクレデンシャルを置かずに外部APIを利用できるように
 ## 監査ログ
 
 - egressの監査ログは`GET /v1/vms/{id}/egress/logs`(またはSDKの`egressLogs`)で取得できます。
-- 取得する各エントリには`time`, `protocol`(`http`, `https`, `tls`, `dns`), `host`, `method`, `path`, `decision`(`allow`, `deny`), `credential`(付与したクレデンシャルの名前), `status`, `reason`が含まれます。
+- 取得する各エントリには`time`, `protocol`(`http`, `https`, `tls`, `dns`, `tcp`, `udp`, `icmp`), `host`, `port`, `method`, `path`, `decision`(`allow`, `deny`), `credential`(付与したクレデンシャルの名前), `status`, `reason`が含まれます。
+- `protocol`が`tcp`, `udp`, `icmp`のエントリは、egressプロキシを経由しない通信の新しい接続(TCPの接続開始, UDPとICMPの新しい通信)の許可と拒否の記録です。
+  これらのエントリの`host`の値は宛先のIPv4アドレスです。
+  `tcp`, `udp`のエントリの`port`の値は宛先ポートです。
+  `icmp`のエントリの`method`の値はICMPタイプ名(例: `echo-request`)です。
+- `tcp`, `udp`, `icmp`のエントリのうち、どのルールにも一致せずに拒否された通信の`reason`の値は`no matching rule`です。
+  プライベートアドレス等への通信として拒否された通信の`reason`の値は`destination address is not allowed`です。
+- `tcp`, `udp`, `icmp`のエントリの記録件数にはVMごとに上限が存在します。
+  許可, ルール不一致による拒否, プライベートアドレス等への拒否のそれぞれで、毎秒20件(瞬間的には40件)を超えた分は記録されません。
+  上限を超えた場合も通信の許可と拒否は行われます。
 - クレデンシャルの値は記録されません。
 - ログはVMごとに8 MiBで1世代ローテーションされます。

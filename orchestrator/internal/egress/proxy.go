@@ -176,6 +176,11 @@ func (p *Proxy) SetNetwork(id string, n VMNetwork) error {
 		delete(p.vms, id)
 		return err
 	}
+	if n.Netns != "" {
+		ctx, cancel := context.WithCancel(context.Background())
+		go v.watchNFLog(ctx)
+		v.closers = append(v.closers, closerFunc(cancel))
+	}
 	p.vms[id] = v
 	return nil
 }
@@ -695,6 +700,8 @@ const (
 	ICMPAllowSet = "icmp_allow"
 	// *, IPv4アドレス, CIDRの規則
 	StaticChain = "static"
+	// 監査ログ記録後に許可
+	AllowedChain = "allowed"
 )
 
 // 区間セットは重複不可のため結合
@@ -755,7 +762,7 @@ func resetScript(pol *Policy) string {
 		if g.Protocol == ProtoICMP {
 			match = "icmp type"
 		}
-		fmt.Fprintf(&b, "add rule ip %s %s ip daddr %s %s { %s } accept\n", NetnsTable, StaticChain, g.Prefix, match, strings.Join(vals, ", "))
+		fmt.Fprintf(&b, "add rule ip %s %s ip daddr %s %s { %s } goto %s\n", NetnsTable, StaticChain, g.Prefix, match, strings.Join(vals, ", "), AllowedChain)
 	}
 	return b.String()
 }

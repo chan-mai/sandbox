@@ -17,11 +17,14 @@ const (
 
 type LogEntry struct {
 	Time time.Time `json:"time"`
-	// http, https, tls, dns
+	// http, https, tls, dns, tcp, udp, icmp
 	Protocol string `json:"protocol"`
 	Host     string `json:"host"`
-	Method   string `json:"method,omitempty"`
-	Path     string `json:"path,omitempty"`
+	// tcp, udpの宛先ポート
+	Port int `json:"port,omitempty"`
+	// HTTPメソッド, DNSの問い合わせ種別, ICMPタイプ
+	Method string `json:"method,omitempty"`
+	Path   string `json:"path,omitempty"`
 	// allow, deny
 	Decision   string `json:"decision"`
 	Credential string `json:"credential,omitempty"`

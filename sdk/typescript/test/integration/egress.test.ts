@@ -150,6 +150,15 @@ describe('egressポリシによる通信制御とクレデンシャル付与', {
 		expect((await sh('ping -c 1 -W 3 1.0.0.1')).exitCode).toBe(0);
 		expect((await sh('ping -c 1 -W 3 8.8.8.8')).exitCode).not.toBe(0);
 		await sandbox.updateEgress(null);
+		// nftablesの判定も監査ログへ記録
+		const logs = await sandbox.egressLogs({ limit: 1000 });
+		expect(logs.some(l => l.protocol === 'icmp' && l.host === '8.8.8.8' && l.method === 'echo-request' && l.decision === 'deny')).toBe(
+			true,
+		);
+		expect(logs.some(l => l.protocol === 'icmp' && l.host === '1.0.0.1' && l.decision === 'allow')).toBe(true);
+		expect(logs.some(l => l.protocol === 'tcp' && l.port === 8080 && l.decision === 'allow')).toBe(true);
+		expect(logs.some(l => l.protocol === 'tcp' && l.port === 8200 && l.decision === 'deny')).toBe(true);
+		expect(logs.some(l => l.protocol === 'udp' && l.port === 123 && l.decision === 'allow')).toBe(true);
 	});
 
 	it('スナップショットから復元したVMへポリシとCAを適用', async () => {

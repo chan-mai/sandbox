@@ -208,9 +208,9 @@ func TestResetScript(t *testing.T) {
 		t.Errorf("cidr not masked: %s", p.Rules[1].Host)
 	}
 	want := "flush set ip sandbox l4_allow\nflush set ip sandbox icmp_allow\nflush chain ip sandbox static\n" +
-		"add rule ip sandbox static ip daddr 1.1.1.1/32 icmp type { 0-255 } accept\n" +
-		"add rule ip sandbox static ip daddr 1.1.1.0/24 meta l4proto udp th dport { 120-125 } accept\n" +
-		"add rule ip sandbox static ip daddr 0.0.0.0/0 meta l4proto tcp th dport { 22 } accept\n"
+		"add rule ip sandbox static ip daddr 1.1.1.1/32 icmp type { 0-255 } goto allowed\n" +
+		"add rule ip sandbox static ip daddr 1.1.1.0/24 meta l4proto udp th dport { 120-125 } goto allowed\n" +
+		"add rule ip sandbox static ip daddr 0.0.0.0/0 meta l4proto tcp th dport { 22 } goto allowed\n"
 	if got := resetScript(p); got != want {
 		t.Errorf("reset script:\n%s\nwant:\n%s", got, want)
 	}

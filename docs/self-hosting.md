@@ -94,6 +94,8 @@ sudo ./orchestrator -image ghcr.io/chan-mai/sandbox-image:<バージョン> -sha
 - egressルールでのプロトコル(`tcp`, `udp`, `icmp`)の指定とCIDRに対応したバージョンへ更新すると、`orchestrator`の起動時に既存のVMのネットワーク名前空間のnftablesの規則が新しい構成で再適用されます。
   再適用時には、それまでDNSの名前解決に連動して許可されていた`tcp`, `udp`, `icmp`の宛先が破棄されます。
   ゲストが再度名前解決すると、その宛先への通信は再び許可されます。
+- `tcp`, `udp`, `icmp`の通信を監査ログへ記録する処理では、Linuxのカーネルモジュール`nfnetlink_log`(NFLOG)が使用されます。
+  `orchestrator`のホストでこのモジュールを利用できる必要があります。
 - 仕様の詳細は[egress制御](egress.md)を参照してください。
 
 ## 主なオプション
