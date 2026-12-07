@@ -1,8 +1,20 @@
 <script setup lang="ts">
 import type { SandboxInfo } from '@chan-mai/sandbox';
 
-const props = defineProps<{ vm: SandboxInfo }>();
-const emit = defineEmits<{ delete: [] }>();
+const props = defineProps<{ vm: SandboxInfo; admin?: boolean }>();
+const emit = defineEmits<{ delete: []; attached: [string] }>();
+
+const { policies } = useEgressPolicies(() => (props.admin ? (props.vm.owner ?? '') : undefined));
+const changing = ref<SandboxInfo>();
+const policyName = computed(() => {
+	const id = props.vm.egress_policy ?? 'deny-all';
+	return policies.value?.find(p => p.id === id)?.name ?? (id === 'custom' ? 'Custom' : id);
+});
+
+function onAttached(id: string): void {
+	changing.value = undefined;
+	emit('attached', id);
+}
 
 const rows = computed(() => [
 	{ label: 'Name', value: props.vm.name ?? '—' },
@@ -46,6 +58,13 @@ const image = computed(() => [
 				<span class="truncate" :class="{ 'font-mono': r.mono }">{{ r.value }}</span>
 			</div>
 		</section>
+		<section class="flex flex-col gap-3 py-5">
+			<h2 class="text-[11px] tracking-wider text-subtle uppercase">Egress</h2>
+			<div class="flex items-center justify-between gap-6">
+				<span class="truncate">{{ policyName }}</span>
+				<AppButton icon="lucide:shield" @click="changing = vm">Change policy</AppButton>
+			</div>
+		</section>
 		<section class="flex flex-col gap-3 pt-5">
 			<h2 class="text-[11px] tracking-wider text-subtle uppercase">Danger zone</h2>
 			<div class="flex items-center justify-between rounded-2xl border border-danger/40 bg-danger/10 px-4 py-3">
@@ -53,5 +72,6 @@ const image = computed(() => [
 				<AppButton variant="danger" icon="lucide:trash-2" @click="emit('delete')">Delete</AppButton>
 			</div>
 		</section>
+		<EgressAttachDialog :vm="changing" :admin="admin" @close="changing = undefined" @attached="onAttached" />
 	</div>
 </template>

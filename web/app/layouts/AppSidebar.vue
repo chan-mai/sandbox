@@ -5,6 +5,7 @@ const nav = [
 	{ to: '/machines', label: 'Machines', icon: 'lucide:box' },
 	{ to: '/snapshots', label: 'Snapshots', icon: 'lucide:layers' },
 	{ to: '/images', label: 'Images', icon: 'lucide:disc-3' },
+	{ to: '/egress-policies', label: 'Egress policies', icon: 'lucide:shield' },
 	{ to: '/api-keys', label: 'API keys', icon: 'lucide:key-round' },
 ];
 

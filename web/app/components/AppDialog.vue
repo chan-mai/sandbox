@@ -2,7 +2,8 @@
 import { Dialog, DialogPanel, DialogTitle } from '@headlessui/vue';
 import { gsap } from 'gsap';
 
-const props = defineProps<{ open: boolean; title: string }>();
+// wideは編集フォーム用
+const props = defineProps<{ open: boolean; title: string; wide?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 
 // 退場アニメーション完了まで表示継続
@@ -43,7 +44,11 @@ watch(
 	<Dialog :open="visible" class="relative z-50" @close="emit('close')">
 		<div ref="overlay" class="fixed inset-0 bg-black/20" aria-hidden="true" />
 		<div class="fixed inset-0 grid place-items-center p-4">
-			<DialogPanel ref="panel" class="flex w-full max-w-md flex-col gap-5 rounded-3xl border border-line bg-panel p-6 shadow-2xl">
+			<DialogPanel
+				ref="panel"
+				class="flex max-h-full w-full flex-col gap-5 overflow-y-auto rounded-3xl border border-line bg-panel p-6 shadow-2xl"
+				:class="wide ? 'max-w-4xl' : 'max-w-md'"
+			>
 				<DialogTitle class="text-base font-semibold">{{ title }}</DialogTitle>
 				<slot />
 			</DialogPanel>

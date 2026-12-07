@@ -1,33 +1,44 @@
-import type { EgressPolicy } from '@chan-mai/sandbox';
+import type { EgressRule, ICMPType } from '@chan-mai/sandbox';
 
-export type EgressMode = 'deny' | 'web' | 'custom';
-
-export const egressModes: { value: EgressMode; label: string }[] = [
-	{ value: 'deny', label: 'Deny all' },
-	{ value: 'web', label: 'Allow HTTP/HTTPS' },
-	{ value: 'custom', label: 'Custom' },
+// hostは空, portsは標準ポートのみ, FTPのデータ用範囲は利用者が追記
+export const ruleTemplates: { label: string; rule: EgressRule }[] = [
+	{ label: 'HTTP(S)', rule: { host: '' } },
+	{ label: 'HTTPS only', rule: { host: '', protocol: 'https' } },
+	{ label: 'SSH', rule: { host: '', protocol: 'tcp', ports: [22] } },
+	{ label: 'NTP', rule: { host: '', protocol: 'udp', ports: [123] } },
+	{ label: 'ICMP', rule: { host: '', protocol: 'icmp' } },
+	{ label: 'ICMP echo request', rule: { host: '', protocol: 'icmp', icmp_types: ['echo-request'] } },
+	{ label: 'FTP (passive)', rule: { host: '', protocol: 'tcp', ports: [21] } },
+	{ label: 'PostgreSQL', rule: { host: '', protocol: 'tcp', ports: [5432] } },
 ];
 
-export const egressTemplate = JSON.stringify(
-	{
-		rules: [{ host: 'api.example.com', methods: ['GET'], path: '/**', credential: 'example' }, { host: 'registry.npmjs.org' }],
-		credentials: { example: { header: 'Authorization', value: 'Bearer <token>' } },
-	},
-	null,
-	2,
-);
+export const icmpTypes: ICMPType[] = [
+	'echo-request',
+	'echo-reply',
+	'destination-unreachable',
+	'time-exceeded',
+	'parameter-problem',
+	'timestamp-request',
+	'timestamp-reply',
+	'address-mask-request',
+	'address-mask-reply',
+	'router-solicitation',
+	'router-advertisement',
+	'redirect',
+	'source-quench',
+	'info-request',
+	'info-reply',
+];
 
-export function egressPolicy(mode: EgressMode, text: string): EgressPolicy | null {
-	switch (mode) {
-		case 'deny':
-			return null;
-		case 'web':
-			return { rules: [{ host: '*' }] };
-		case 'custom':
-			try {
-				return JSON.parse(text) as EgressPolicy;
-			} catch {
-				throw new Error('Egress policy is not valid JSON');
-			}
-	}
+export function isNetworkRule(r: EgressRule): boolean {
+	return r.protocol === 'tcp' || r.protocol === 'udp' || r.protocol === 'icmp';
+}
+
+// 数値のみの要素は数値, 他は範囲文字列
+export function parsePorts(text: string): (number | string)[] {
+	return text
+		.split(',')
+		.map(s => s.trim())
+		.filter(Boolean)
+		.map(s => (/^\d+$/.test(s) ? Number(s) : s));
 }

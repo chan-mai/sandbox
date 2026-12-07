@@ -5,7 +5,7 @@ import type { SandboxState } from '@chan-mai/sandbox';
 import type { VMAction } from '~/utils/sandbox';
 
 const props = defineProps<{ state: SandboxState; disabled?: boolean }>();
-const emit = defineEmits<{ action: [VMAction]; open: []; rename: []; snapshot: []; delete: [] }>();
+const emit = defineEmits<{ action: [VMAction]; open: []; rename: []; egress: []; snapshot: []; delete: [] }>();
 const motion = useMotion('pop');
 
 const actions = computed(() => actionsByState[props.state]);
@@ -33,6 +33,11 @@ const canSnapshot = computed(() => props.state === 'running' || props.state === 
 				<MenuItem v-slot="{ active }">
 					<button type="button" class="menu-item" :class="{ 'bg-raised': active }" @click="emit('rename')">
 						<Icon name="lucide:pencil" class="size-4" />Rename
+					</button>
+				</MenuItem>
+				<MenuItem v-slot="{ active }">
+					<button type="button" class="menu-item" :class="{ 'bg-raised': active }" @click="emit('egress')">
+						<Icon name="lucide:shield" class="size-4" />Egress policy
 					</button>
 				</MenuItem>
 				<MenuItem v-for="a in actions" :key="a" v-slot="{ active }">

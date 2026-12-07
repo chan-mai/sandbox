@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { EgressPolicy, SandboxInfo, SnapshotInfo } from '@chan-mai/sandbox';
+import type { SandboxInfo, SnapshotInfo } from '@chan-mai/sandbox';
 import type { Placed } from '~/utils/node';
 
 // adminは全ユーザ分, 復元不可
@@ -28,14 +28,14 @@ const { refresh } = usePolling(async () => {
 	}
 }, 10000);
 
-async function restore(egress: EgressPolicy | null): Promise<void> {
+async function restore(egressPolicy: string): Promise<void> {
 	const s = restoring.value;
 	if (s === undefined) {
 		return;
 	}
 	busy.value = s.id;
 	try {
-		const body = egress === null ? {} : { egress };
+		const body = { egress_policy: egressPolicy };
 		const vm = await api<SandboxInfo>(`/v1/snapshots/${encodeURIComponent(s.id)}/restore`, { method: 'POST', body });
 		await navigateTo(`/machines/${vm.id}`);
 	} catch (err) {

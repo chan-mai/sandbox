@@ -13,6 +13,7 @@ const query = ref('');
 const creating = ref(false);
 const deleting = ref<SandboxInfo>();
 const renaming = ref<SandboxInfo>();
+const changingEgress = ref<SandboxInfo>();
 const rows = ref<HTMLElement>();
 const { busy, run, rename, snapshot, remove } = useVMActions();
 
@@ -64,6 +65,11 @@ async function confirmDelete(): Promise<void> {
 		deleting.value = undefined;
 		await refresh();
 	}
+}
+
+async function onEgressAttached(): Promise<void> {
+	changingEgress.value = undefined;
+	await refresh();
 }
 
 async function onCreated(vm: SandboxInfo): Promise<void> {
@@ -145,6 +151,7 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 									:disabled="busy.has(vm.id)"
 									@open="navigateTo(`${prefix}/machines/${vm.id}`)"
 									@rename="renaming = vm"
+									@egress="changingEgress = vm"
 									@action="a => act(vm, a)"
 									@snapshot="snapshot(vm.id)"
 									@delete="deleting = vm"
@@ -169,6 +176,7 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 			@close="renaming = undefined"
 			@rename="submitRename"
 		/>
+		<EgressAttachDialog :vm="changingEgress" :admin="admin" @close="changingEgress = undefined" @attached="onEgressAttached" />
 		<ConfirmDialog
 			:open="deleting !== undefined"
 			title="Delete machine"
