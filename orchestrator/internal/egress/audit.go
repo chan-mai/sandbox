@@ -30,10 +30,11 @@ type LogEntry struct {
 }
 
 type auditLog struct {
-	mu   sync.Mutex
-	path string
-	f    *os.File
-	size int64
+	mu     sync.Mutex
+	path   string
+	f      *os.File
+	size   int64
+	closed bool
 }
 
 func newAuditLog(path string) *auditLog { return &auditLog{path: path} }
@@ -53,6 +54,9 @@ func (a *auditLog) write(e LogEntry) {
 	b = append(b, '\n')
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.closed {
+		return
+	}
 	if a.f == nil {
 		f, err := os.OpenFile(a.path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 		if err != nil {
@@ -81,6 +85,7 @@ func (a *auditLog) close() {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.closed = true
 	if a.f != nil {
 		a.f.Close()
 		a.f = nil
