@@ -16,7 +16,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -75,6 +77,15 @@ func (f *fakeNode) handler() http.Handler {
 			f.egress = map[string]string{}
 		}
 		f.egress[r.PathValue("id")] = string(b)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/egress/validate", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), "invalid") {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":"invalid egress policy: bad rule"}`))
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /v1/egress/csr", func(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +233,7 @@ func newTestGateway(t *testing.T) *testGateway {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := Open(Options{CA: ca, EgressCA: egressCA, StorePath: filepath.Join(dir, "nodes.json"), EgressPath: filepath.Join(dir, "egress.json"), Advertise: ln.Addr().String()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	c, err := Open(Options{CA: ca, EgressCA: egressCA, StorePath: filepath.Join(dir, "nodes.json"), EgressPath: filepath.Join(dir, "egress.json"), PoliciesPath: filepath.Join(dir, "egress-policies.json"), Advertise: ln.Addr().String()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -668,5 +679,156 @@ func TestEgress(t *testing.T) {
 	}
 	if len(reopened.data) != 0 {
 		t.Errorf("persisted entries: %v", reopened.data)
+	}
+}
+
+func TestEgressPolicies(t *testing.T) {
+	g := newTestGateway(t)
+	ctx := context.Background()
+	n := &fakeNode{vms: map[string]VM{}, free: 8192, echoAddr: echoServer(t)}
+	g.connect(t, g.join(t, "n1"), n.handler())
+	waitFor(t, "online", func() bool { return g.status("n1") == StatusOnline })
+
+	if _, err := g.c.CreateEgressPolicy(ctx, "bob", "bad", json.RawMessage(`{"rules":[{"host":"invalid"}]}`)); !errors.Is(err, apierr.ErrInvalid) || err.Error() != "invalid egress policy: bad rule" {
+		t.Errorf("invalid policy: %v", err)
+	}
+	if _, err := g.c.CreateEgressPolicy(ctx, "bob", "nocred", json.RawMessage(`{"rules":[],"credentials":{"c":{"header":"X"}}}`)); !errors.Is(err, apierr.ErrInvalid) {
+		t.Errorf("credential without value: %v", err)
+	}
+	p, err := g.c.CreateEgressPolicy(ctx, "bob", "gh", json.RawMessage(`{"rules":[{"host":"api.github.com","credential":"c"}],"credentials":{"c":{"header":"Authorization","value":"secret1"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(p.Policy), "secret1") {
+		t.Errorf("credential value returned: %s", p.Policy)
+	}
+	if _, err := g.c.CreateEgressPolicy(ctx, "bob", "gh", json.RawMessage(`{"rules":[]}`)); !errors.Is(err, apierr.ErrConflict) {
+		t.Errorf("duplicate name: %v", err)
+	}
+	if _, err := g.c.GetEgressPolicy("alice", p.ID); !errors.Is(err, apierr.ErrNotFound) {
+		t.Errorf("other owner get: %v", err)
+	}
+	list := g.c.ListEgressPolicies(func(o string) bool { return o == "bob" }, true)
+	if len(list) != 3 || list[0].ID != PresetDenyAll || list[1].ID != PresetAllowWeb || list[2].ID != p.ID {
+		t.Errorf("list: %+v", list)
+	}
+
+	// 他ユーザのポリシは指定不可
+	if _, err := g.c.CreateVM(ctx, CreateRequest{Owner: "alice", EgressPolicy: p.ID}, nil); !errors.Is(err, apierr.ErrInvalid) {
+		t.Errorf("create with other owner policy: %v", err)
+	}
+	if _, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob", EgressPolicy: p.ID, Egress: json.RawMessage(`{"rules":[]}`)}, nil); !errors.Is(err, apierr.ErrInvalid) {
+		t.Errorf("create with egress and egress_policy: %v", err)
+	}
+	v, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob", EgressPolicy: p.ID}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(n.created[len(n.created)-1].Egress), "secret1") || v.EgressPolicy != p.ID {
+		t.Errorf("create with policy: %s %q", n.created[len(n.created)-1].Egress, v.EgressPolicy)
+	}
+	w, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob", EgressPolicy: PresetAllowWeb}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	custom, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob", Egress: json.RawMessage(`{"rules":[]}`)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		id, want string
+	}{{w.ID, PresetAllowWeb}, {plain.ID, PresetDenyAll}, {custom.ID, PolicyCustom}} {
+		if got, _ := g.c.GetVM(ctx, c.id, false); got.EgressPolicy != c.want {
+			t.Errorf("%s egress_policy = %q, want %q", c.id, got.EgressPolicy, c.want)
+		}
+	}
+
+	// 編集は空の値を維持, attach中のVMへ反映
+	updated, err := g.c.UpdateEgressPolicy(ctx, "bob", p.ID, "gh2", json.RawMessage(`{"rules":[{"host":"api.github.com","methods":["GET"],"credential":"c"}],"credentials":{"c":{"header":"Authorization"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Name != "gh2" || len(updated.VMs) != 1 || updated.VMs[0] != v.ID {
+		t.Errorf("updated: %+v", updated)
+	}
+	n.mu.Lock()
+	sent := n.egress[v.ID]
+	n.mu.Unlock()
+	if !strings.Contains(sent, "secret1") || !strings.Contains(sent, "GET") {
+		t.Errorf("propagated policy: %s", sent)
+	}
+	if _, err := g.c.UpdateEgressPolicy(ctx, "bob", PresetAllowWeb, "x", json.RawMessage(`{"rules":[]}`)); !errors.Is(err, apierr.ErrConflict) {
+		t.Errorf("update preset: %v", err)
+	}
+
+	// attach, プリセットへの切替
+	if err := g.c.AttachEgressPolicy(ctx, plain.ID, "bob", p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.c.AttachEgressPolicy(ctx, w.ID, "bob", PresetDenyAll); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := g.c.GetVM(ctx, w.ID, false); got.EgressPolicy != PresetDenyAll {
+		t.Errorf("after attach deny-all: %q", got.EgressPolicy)
+	}
+	if deny, _ := g.c.GetEgressPolicy("bob", PresetDenyAll); !slices.Contains(deny.VMs, w.ID) || slices.Contains(deny.VMs, plain.ID) {
+		t.Errorf("deny-all vms: %v", deny.VMs)
+	}
+	if deny, _ := g.c.GetEgressPolicy("alice", PresetDenyAll); len(deny.VMs) != 0 {
+		t.Errorf("deny-all vms of other owner: %v", deny.VMs)
+	}
+	n.mu.Lock()
+	wSent := n.egress[w.ID]
+	n.mu.Unlock()
+	if wSent != "null" {
+		t.Errorf("deny-all sent: %s", wSent)
+	}
+	if err := g.c.AttachEgressPolicy(ctx, custom.ID, "alice", p.ID); !errors.Is(err, apierr.ErrInvalid) {
+		t.Errorf("attach other owner policy: %v", err)
+	}
+
+	// 削除でattach中のVMはDeny all
+	if err := g.c.DeleteEgressPolicy(ctx, "alice", p.ID); !errors.Is(err, apierr.ErrNotFound) {
+		t.Errorf("other owner delete: %v", err)
+	}
+	if err := g.c.DeleteEgressPolicy(ctx, "bob", p.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{v.ID, plain.ID} {
+		if got, _ := g.c.GetVM(ctx, id, false); got.EgressPolicy != PresetDenyAll {
+			t.Errorf("%s after delete: %q", id, got.EgressPolicy)
+		}
+		n.mu.Lock()
+		s := n.egress[id]
+		n.mu.Unlock()
+		if s != "null" {
+			t.Errorf("%s sent after delete: %s", id, s)
+		}
+	}
+
+	// 所有者名の変更に追従
+	q, err := g.c.CreateEgressPolicy(ctx, "bob", "npm", json.RawMessage(`{"rules":[{"host":"registry.npmjs.org"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.c.HasOwner("bob") {
+		t.Error("HasOwner ignores policies")
+	}
+	if err := g.c.RenameOwner(ctx, "bob", "robert"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.c.GetEgressPolicy("robert", q.ID); err != nil {
+		t.Errorf("policy after owner rename: %v", err)
+	}
+	reopened, err := openPolicyStore(g.c.policies.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(g.c.policies.path); err != nil || st.Mode().Perm() != 0o600 || reopened.data[q.ID].Owner != "robert" {
+		t.Errorf("persisted policies: %v %+v", err, reopened.data)
 	}
 }

@@ -1,4 +1,5 @@
 export { Client, SandboxError, type ClientOptions } from './client.js';
+export { EgressPolicies, EgressPresets } from './egress.js';
 export { Pty, type PtyOptions } from './pty.js';
 export {
 	Recording,

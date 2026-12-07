@@ -2,7 +2,17 @@ import { attachSandbox, clientOf } from './sandbox.js';
 
 import type { Client } from './client.js';
 import type { Sandbox, SandboxOptions } from './sandbox.js';
-import type { APIKeyInfo, EgressLogEntry, EgressPolicy, NodeInfo, PasskeyInfo, SandboxInfo, SnapshotInfo, UserInfo } from './types.js';
+import type {
+	APIKeyInfo,
+	EgressLogEntry,
+	EgressPolicy,
+	NodeInfo,
+	PasskeyInfo,
+	SandboxInfo,
+	SavedEgressPolicy,
+	SnapshotInfo,
+	UserInfo,
+} from './types.js';
 
 const adminBase = '/v1/admin';
 
@@ -28,6 +38,7 @@ export class Admin {
 	readonly users: AdminUsers;
 	readonly apiKeys: AdminAPIKeys;
 	readonly nodes: AdminNodes;
+	readonly egressPolicies: AdminEgressPolicies;
 
 	constructor(opts: SandboxOptions = {}) {
 		this.client = clientOf(opts);
@@ -36,6 +47,7 @@ export class Admin {
 		this.users = new AdminUsers(this.client);
 		this.apiKeys = new AdminAPIKeys(this.client);
 		this.nodes = new AdminNodes(this.client);
+		this.egressPolicies = new AdminEgressPolicies(this.client);
 	}
 }
 
@@ -59,6 +71,11 @@ export class AdminVMs {
 
 	async updateEgress(id: string, policy: EgressPolicy | null): Promise<void> {
 		await this.#client.api<void>('PUT', `${adminBase}/vms/${seg(id)}/egress`, policy);
+	}
+
+	// VM所有者の保存済みポリシ, プリセットのID
+	async attachEgressPolicy(id: string, policyId: string): Promise<void> {
+		await this.#client.api<void>('PUT', `${adminBase}/vms/${seg(id)}/egress-policy`, { policy_id: policyId });
 	}
 
 	async egressLogs(id: string, opts: { limit?: number } = {}): Promise<EgressLogEntry[]> {
@@ -146,5 +163,23 @@ export class AdminNodes {
 
 	async list(): Promise<NodeInfo[]> {
 		return this.#client.api<NodeInfo[]>('GET', `${adminBase}/nodes`);
+	}
+}
+
+// 参照のみ, プリセットを含む
+export class AdminEgressPolicies {
+	readonly #client: Client;
+
+	constructor(client: Client) {
+		this.#client = client;
+	}
+
+	async list(filter: { owner?: string } = {}): Promise<SavedEgressPolicy[]> {
+		return this.#client.api<SavedEgressPolicy[]>(
+			'GET',
+			`${adminBase}/egress-policies`,
+			undefined,
+			filter.owner === undefined ? undefined : { owner: filter.owner },
+		);
 	}
 }

@@ -74,6 +74,8 @@ sudo ./orchestrator -image ghcr.io/chan-mai/sandbox-image:<バージョン> -sha
 ### 状態の保存とファイル
 
 - `gateway`は`<state-dir>/egress.json`(パーミッション`0600`)にクレデンシャルを含むegressポリシを平文で保存します。VMを削除すると、`egress.json`から該当するエントリが削除されます。
+- `gateway`は`<state-dir>/egress-policies.json`(パーミッション`0600`)にクレデンシャルを含む保存済みポリシを平文で保存します。
+- 保存済みポリシの作成と更新には、ポリシ検証用エンドポイント(`POST /v1/egress/validate`)を持つバージョンの`orchestrator`が1台以上接続している必要があります。
 - `gateway`は`<state-dir>/egress-ca.pem`と`<state-dir>/egress-ca-key.pem`にegress用ルートCAを保存します(このCAは`orchestrator`との接続に使用する内部CAとは別のCAです)。
 - `orchestrator`が接続するたびに、`gateway`はノードの中間CA(有効期間30日)を発行してルートCAとともに送信し, そのノードのVMのegressポリシを再送します。
 - `orchestrator`は`<state-dir>/egress`に中間CAの鍵と証明書を保存し, egressポリシ自体はメモリ上に限定して保持します。

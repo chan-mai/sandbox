@@ -64,6 +64,8 @@ try {
 | `exposePort` | ポートのプレビューURLの発行 |
 | `rename` | VMの名前の変更(空文字の指定で名前を削除, 戻り値は更新後のVM情報) |
 | `updateEgress` | egressポリシの置換(`null`の指定ですべての外向き通信と名前解決を拒否) |
+| `attachEgressPolicy` | 保存済みポリシまたはプリセットのattach(引数にポリシIDを指定) |
+| `EgressPolicies.list` / `get` / `create` / `update` / `delete` | 保存済みポリシの一覧取得, 取得, 作成, 更新, 削除 |
 | `egressLogs` | egressの監査ログの取得(`limit`で件数を指定) |
 | `snapshot` / `hibernate` / `start` / `stop` / `pause` / `resume` / `delete` | スナップショット作成, 休止, 起動, 停止, 一時停止, 再開, 削除 |
 
@@ -91,6 +93,32 @@ const sandbox = await Sandbox.create({
 const logs = await sandbox.egressLogs({ limit: 100 });
 ```
 
+`EgressPolicies`の`list()`, `get(id)`, `create(name, policy)`, `update(id, name, policy)`, `delete(id)`で保存済みポリシの一覧取得, 取得, 作成, 更新, 削除を行えます。
+各メソッドの最後の引数には`SandboxOptions`を指定できます。
+戻り値で取得する保存済みポリシの型は`SavedEgressPolicy`です。
+`Sandbox.create`と`Sandbox.restore`のオプション`egressPolicy`にはポリシIDを指定できます。
+`egressPolicy`と`egress`は併用できません。
+作成後のVMには`sandbox.attachEgressPolicy(policyId)`でポリシをattachできます。
+プリセットのIDは`EgressPresets.denyAll`(`'deny-all'`)と`EgressPresets.allowWeb`(`'allow-web'`)です。
+VMにattach中のポリシIDは`SandboxInfo.egress_policy`で取得できます。
+`EgressCredential.value`は省略可能です。
+保存済みポリシの応答では`value`が省略されます。
+更新時に`value`を省略したクレデンシャルでは保存済みの値が使用されます。
+
+```ts
+import { EgressPolicies, EgressPresets, Sandbox } from '@chan-mai/sandbox';
+
+const saved = await EgressPolicies.create('github', {
+	rules: [{ host: 'api.github.com', credential: 'github' }],
+	credentials: {
+		github: { header: 'Authorization', value: 'Bearer <トークン>' },
+	},
+});
+const sandbox = await Sandbox.create({ egressPolicy: saved.id });
+
+await sandbox.attachEgressPolicy(EgressPresets.allowWeb);
+```
+
 ## アクセストークンの自動管理
 
 SDKは用途ごとに最小限のスコープを持つアクセストークンを自動発行して使用します(`desktop.getURL`は`desktop`, `cdpEndpoint`と`connect`は`cdp`, `exec`などは`agent`)。
@@ -100,6 +128,7 @@ SDKは用途ごとに最小限のスコープを持つアクセストークン�
 
 `admin`ロールのユーザは`@chan-mai/sandbox/admin`の`Admin`クラスで全ユーザのVM, スナップショット, ユーザ, APIキー, ノードの参照と操作を行えます。
 `Admin`クラスの`vms.updateEgress(id, policy)`と`vms.egressLogs(id, { limit })`では他ユーザのVMのegressポリシの置換と監査ログの取得を行えます。
+`Admin`クラスの`vms.attachEgressPolicy(id, policyId)`では他ユーザのVMへのポリシのattach, `egressPolicies.list({ owner })`では全ユーザの保存済みポリシとプリセットの一覧取得を行えます。
 
 ```ts
 import { Admin } from '@chan-mai/sandbox/admin';

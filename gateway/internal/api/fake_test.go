@@ -22,6 +22,9 @@ type fakeBackend struct {
 	renamed [][2]string
 	nodes   []cluster.NodeView
 	egress  map[string]string
+	// VM IDからowner/policy ID
+	attached map[string]string
+	policies []cluster.EgressPolicy
 }
 
 func newFakeBackend() *fakeBackend {
@@ -74,6 +77,59 @@ func (f *fakeBackend) UpdateEgress(_ context.Context, id string, policy json.Raw
 	}
 	f.egress[id] = string(policy)
 	return nil
+}
+
+func (f *fakeBackend) AttachEgressPolicy(_ context.Context, vmID, owner, policyID string) error {
+	if f.attached == nil {
+		f.attached = map[string]string{}
+	}
+	f.attached[vmID] = owner + "/" + policyID
+	return nil
+}
+
+func (f *fakeBackend) ListEgressPolicies(owner func(string) bool, _ bool) []cluster.EgressPolicy {
+	out := []cluster.EgressPolicy{}
+	for _, p := range f.policies {
+		if owner(p.Owner) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (f *fakeBackend) GetEgressPolicy(owner, id string) (cluster.EgressPolicy, error) {
+	for _, p := range f.policies {
+		if p.ID == id && p.Owner == owner {
+			return p, nil
+		}
+	}
+	return cluster.EgressPolicy{}, apierr.ErrNotFound
+}
+
+func (f *fakeBackend) CreateEgressPolicy(_ context.Context, owner, name string, policy json.RawMessage) (cluster.EgressPolicy, error) {
+	p := cluster.EgressPolicy{ID: "egp-" + owner, Name: name, Owner: owner, Policy: policy}
+	f.policies = append(f.policies, p)
+	return p, nil
+}
+
+func (f *fakeBackend) UpdateEgressPolicy(_ context.Context, owner, id, name string, policy json.RawMessage) (cluster.EgressPolicy, error) {
+	for i, p := range f.policies {
+		if p.ID == id && p.Owner == owner {
+			f.policies[i].Name, f.policies[i].Policy = name, policy
+			return f.policies[i], nil
+		}
+	}
+	return cluster.EgressPolicy{}, apierr.ErrNotFound
+}
+
+func (f *fakeBackend) DeleteEgressPolicy(_ context.Context, owner, id string) error {
+	for i, p := range f.policies {
+		if p.ID == id && p.Owner == owner {
+			f.policies = append(f.policies[:i], f.policies[i+1:]...)
+			return nil
+		}
+	}
+	return apierr.ErrNotFound
 }
 
 func (f *fakeBackend) EgressLogs(context.Context, string, int) ([]json.RawMessage, error) {
@@ -198,6 +254,46 @@ func TestVMOwnership(t *testing.T) {
 	}
 	if code, _ := call("GET", "/v1/vms/vm-00000001/egress/logs", bobKey, ""); code != 404 {
 		t.Errorf("bob alice egress logs: %d", code)
+	}
+	if code, _ := call("POST", "/v1/vms", bobKey, `{"egress_policy":"allow-web"}`); code != 201 || fb.created[len(fb.created)-1].EgressPolicy != "allow-web" {
+		t.Errorf("create with egress_policy: %d %+v", code, fb.created)
+	}
+	if code, _ := call("POST", "/v1/egress-policies", bobKey, `{"name":"npm","policy":{"rules":[{"host":"registry.npmjs.org"}]}}`); code != 201 {
+		t.Errorf("create egress policy: %d", code)
+	}
+	if code, body := call("GET", "/v1/egress-policies", bobKey, ""); code != 200 || !strings.Contains(body, "egp-bob") {
+		t.Errorf("list egress policies: %d %s", code, body)
+	}
+	if code, _ := call("GET", "/v1/egress-policies/egp-bob", alice, ""); code != 404 {
+		t.Errorf("alice get bob egress policy: %d", code)
+	}
+	if code, body := call("PUT", "/v1/egress-policies/egp-bob", bobKey, `{"name":"npm2","policy":{"rules":[]}}`); code != 200 || !strings.Contains(body, "npm2") {
+		t.Errorf("update egress policy: %d %s", code, body)
+	}
+	if code, body := call("GET", "/v1/admin/egress-policies?owner=bob", alice, ""); code != 200 || !strings.Contains(body, "egp-bob") {
+		t.Errorf("admin list egress policies: %d %s", code, body)
+	}
+	if code, _ := call("GET", "/v1/admin/egress-policies", bobKey, ""); code != 403 {
+		t.Errorf("bob admin list egress policies: %d", code)
+	}
+	if code, _ := call("PUT", "/v1/vms/vm-00000001/egress-policy", bobKey, `{"policy_id":"egp-bob"}`); code != 404 || fb.attached["vm-00000001"] != "" {
+		t.Errorf("bob attach to alice vm: %d", code)
+	}
+	if code, _ := call("PUT", "/v1/vms/vm-00000002/egress-policy", bobKey, `{}`); code != 400 {
+		t.Errorf("attach without policy_id: %d", code)
+	}
+	if code, _ := call("PUT", "/v1/vms/vm-00000002/egress-policy", bobKey, `{"policy_id":"egp-bob"}`); code != 204 || fb.attached["vm-00000002"] != "bob/egp-bob" {
+		t.Errorf("attach: %d %v", code, fb.attached)
+	}
+	// adminはVM所有者のポリシ
+	if code, _ := call("PUT", "/v1/admin/vms/vm-00000002/egress-policy", alice, `{"policy_id":"deny-all"}`); code != 204 || fb.attached["vm-00000002"] != "bob/deny-all" {
+		t.Errorf("admin attach: %d %v", code, fb.attached)
+	}
+	if code, _ := call("DELETE", "/v1/egress-policies/egp-bob", alice, ""); code != 404 {
+		t.Errorf("alice delete bob egress policy: %d", code)
+	}
+	if code, _ := call("DELETE", "/v1/egress-policies/egp-bob", bobKey, ""); code != 204 || len(fb.policies) != 0 {
+		t.Errorf("delete egress policy: %d", code)
 	}
 	if code, _ := call("POST", "/v1/admin/nodes", bobKey, `{"name":"n3"}`); code != 403 {
 		t.Errorf("non-admin add node: %d", code)

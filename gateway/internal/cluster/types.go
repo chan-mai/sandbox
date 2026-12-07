@@ -27,6 +27,8 @@ type VM struct {
 	Ready        *bool           `json:"ready,omitempty"`
 	LastActiveAt *time.Time      `json:"last_active_at,omitempty"`
 	Node         string          `json:"node"`
+	// プリセット, 保存済みポリシのID, custom
+	EgressPolicy string `json:"egress_policy,omitempty"`
 }
 
 type Snapshot struct {
@@ -86,4 +88,6 @@ type CreateRequest struct {
 	Owner       string          `json:"owner,omitempty"`
 	ID          string          `json:"id,omitempty"`
 	Egress      json.RawMessage `json:"egress,omitempty"`
+	// orchestratorへはEgressへ解決して送信
+	EgressPolicy string `json:"-"`
 }

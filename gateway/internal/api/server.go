@@ -39,6 +39,12 @@ type Backend interface {
 	RenameVM(ctx context.Context, id, name string) (cluster.VM, error)
 	UpdateEgress(ctx context.Context, id string, policy json.RawMessage) error
 	EgressLogs(ctx context.Context, id string, limit int) ([]json.RawMessage, error)
+	AttachEgressPolicy(ctx context.Context, vmID, owner, policyID string) error
+	ListEgressPolicies(owner func(string) bool, withPresets bool) []cluster.EgressPolicy
+	GetEgressPolicy(owner, id string) (cluster.EgressPolicy, error)
+	CreateEgressPolicy(ctx context.Context, owner, name string, policy json.RawMessage) (cluster.EgressPolicy, error)
+	UpdateEgressPolicy(ctx context.Context, owner, id, name string, policy json.RawMessage) (cluster.EgressPolicy, error)
+	DeleteEgressPolicy(ctx context.Context, owner, id string) error
 	DeleteVM(ctx context.Context, id string) error
 	CreateSnapshot(ctx context.Context, vmID string) (cluster.Snapshot, error)
 	ListSnapshots(ctx context.Context) []cluster.Snapshot
@@ -106,6 +112,11 @@ func (s *Server) Handler() http.Handler {
 	// 通常のAPIは自分の所有分のみ, adminも同じ
 	mux.Handle("POST /v1/vms", user(s.createVM))
 	mux.Handle("POST /v1/snapshots/{id}/restore", user(s.restoreSnapshot))
+	mux.Handle("GET /v1/egress-policies", user(s.listEgressPolicies(false)))
+	mux.Handle("POST /v1/egress-policies", user(s.createEgressPolicy))
+	mux.Handle("GET /v1/egress-policies/{id}", user(s.getEgressPolicy))
+	mux.Handle("PUT /v1/egress-policies/{id}", user(s.updateEgressPolicy))
+	mux.Handle("DELETE /v1/egress-policies/{id}", user(s.deleteEgressPolicy))
 	mux.Handle("GET /v1/images", user(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.b.Images(r.Context()))
 	}))
@@ -122,6 +133,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /v1/admin/users/{name}/passkeys/{id}", admin(s.deletePasskey(true)))
 	mux.Handle("GET /v1/admin/api-keys", admin(s.listAPIKeys(true)))
 	mux.Handle("DELETE /v1/admin/api-keys/{id}", admin(s.deleteAPIKey(true)))
+	mux.Handle("GET /v1/admin/egress-policies", admin(s.listEgressPolicies(true)))
 	mux.Handle("GET /v1/admin/nodes", admin(s.listNodes))
 	mux.Handle("POST /v1/admin/nodes", adminSession(s.addNode))
 	mux.Handle("POST /v1/admin/nodes/{id}/join-token", adminSession(s.createJoinToken))
@@ -153,6 +165,7 @@ func (s *Server) resourceRoutes(mux *http.ServeMux, prefix string, wrap func(htt
 	mux.Handle("POST "+prefix+"/vms/{id}/ports/{port}/access", wrap(s.createPortAccess(admin)))
 	mux.Handle("POST "+prefix+"/vms/{id}/snapshots", wrap(s.createSnapshot(admin)))
 	mux.Handle("PUT "+prefix+"/vms/{id}/egress", wrap(s.updateEgress(admin)))
+	mux.Handle("PUT "+prefix+"/vms/{id}/egress-policy", wrap(s.attachEgressPolicy(admin)))
 	mux.Handle("GET "+prefix+"/vms/{id}/egress/logs", wrap(s.egressLogs(admin)))
 	mux.Handle("GET "+prefix+"/snapshots", wrap(s.listSnapshots(admin)))
 	mux.Handle("GET "+prefix+"/snapshots/{id}", wrap(s.getSnapshot(admin)))
@@ -197,6 +210,8 @@ type createRequest struct {
 	Name        string `json:"name"`
 	// 検証はorchestrator, 省略時は全通信拒否
 	Egress json.RawMessage `json:"egress"`
+	// プリセット, 保存済みポリシのID
+	EgressPolicy string `json:"egress_policy"`
 }
 
 func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request) (cluster.CreateRequest, bool) {
@@ -211,7 +226,7 @@ func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request) (cluster.C
 		s.writeError(w, err)
 		return cluster.CreateRequest{}, false
 	}
-	return cluster.CreateRequest{VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, IdleTimeout: req.IdleTimeout, Name: req.Name, Owner: principalOf(r).User, Egress: req.Egress}, true
+	return cluster.CreateRequest{VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, IdleTimeout: req.IdleTimeout, Name: req.Name, Owner: principalOf(r).User, Egress: req.Egress, EgressPolicy: req.EgressPolicy}, true
 }
 
 func waitQuery(r *http.Request) url.Values {

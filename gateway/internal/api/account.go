@@ -72,7 +72,7 @@ func (s *Server) checkNameFree(name string) error {
 		return fmt.Errorf("user %q already exists: %w", name, apierr.ErrConflict)
 	}
 	if s.b != nil && s.b.HasOwner(name) {
-		return fmt.Errorf("name %q still owns machines or snapshots of a deleted user, choose another name: %w", name, apierr.ErrConflict)
+		return fmt.Errorf("name %q still owns machines, snapshots, or egress policies of a deleted user, choose another name: %w", name, apierr.ErrConflict)
 	}
 	return nil
 }

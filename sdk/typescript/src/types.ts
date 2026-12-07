@@ -31,6 +31,8 @@ export type SandboxInfo = {
 	idle_timeout?: number;
 	image: ImageInfo;
 	last_active_at?: string;
+	// attach中のポリシID, egressで直接指定時はcustom
+	egress_policy?: string;
 };
 
 export type SnapshotInfo = {
@@ -61,13 +63,27 @@ export type EgressRule = {
 
 export type EgressCredential = {
 	header: string;
-	value: string;
+	// 保存済みポリシの応答では省略, 更新時の省略で保存済みの値
+	value?: string;
 };
 
 // 一致する規則のない通信は拒否
 export type EgressPolicy = {
 	rules: EgressRule[];
 	credentials?: Record<string, EgressCredential>;
+};
+
+export type SavedEgressPolicy = {
+	id: string;
+	name: string;
+	owner?: string;
+	preset?: boolean;
+	// Deny allはnull
+	policy: EgressPolicy | null;
+	// attach中のVM ID
+	vms: string[];
+	created_at?: string;
+	updated_at?: string;
 };
 
 export type EgressLogEntry = {
@@ -96,6 +112,8 @@ export type CreateOptions = {
 	readyTimeout?: number;
 	// 省略時は全通信拒否
 	egress?: EgressPolicy;
+	// プリセット, 保存済みポリシのID, egressと併用不可
+	egressPolicy?: string;
 };
 
 export type RestoreOptions = {
@@ -104,6 +122,7 @@ export type RestoreOptions = {
 	readyTimeout?: number;
 	// スナップショットに未保存, 省略時は全通信拒否
 	egress?: EgressPolicy;
+	egressPolicy?: string;
 };
 
 export type ExecOptions = {

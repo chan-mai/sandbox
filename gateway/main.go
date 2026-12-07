@@ -127,11 +127,12 @@ func run(log *slog.Logger, cfg config) error {
 		return err
 	}
 	c, err := cluster.Open(cluster.Options{
-		CA:         ca,
-		EgressCA:   egressCA,
-		StorePath:  filepath.Join(cfg.stateDir, "nodes.json"),
-		EgressPath: filepath.Join(cfg.stateDir, "egress.json"),
-		Advertise:  advertise,
+		CA:           ca,
+		EgressCA:     egressCA,
+		StorePath:    filepath.Join(cfg.stateDir, "nodes.json"),
+		EgressPath:   filepath.Join(cfg.stateDir, "egress.json"),
+		PoliciesPath: filepath.Join(cfg.stateDir, "egress-policies.json"),
+		Advertise:    advertise,
 	}, log)
 	if err != nil {
 		return err

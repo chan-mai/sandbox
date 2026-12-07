@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
-import { Client, Sandbox, SandboxError } from '../../src/index.js';
+import { Client, EgressPolicies, EgressPresets, Sandbox, SandboxError } from '../../src/index.js';
 
 import type { EgressPolicy } from '../../src/index.js';
 
@@ -76,6 +76,31 @@ describe('egressポリシによる通信制御とクレデンシャル付与', {
 		expect((await sh('curl -sS -m 10 -o /dev/null https://example.com/')).exitCode).not.toBe(0);
 		await sandbox.updateEgress(null);
 		expect((await sh('curl -sS -m 10 -o /dev/null https://example.org/')).exitCode).not.toBe(0);
+	});
+
+	it('保存済みポリシのattach, 編集の即時反映, 削除でDeny all', async () => {
+		const name = `it-${randomBytes(3).toString('hex')}`;
+		const saved = await EgressPolicies.create(name, { rules: [{ host: 'example.org' }] }, { client });
+		cleanup.push(() => EgressPolicies.delete(saved.id, { client }));
+		await sandbox.attachEgressPolicy(saved.id);
+		expect((await Sandbox.get(sandbox.id, { client })).info.egress_policy).toBe(saved.id);
+		expect((await sh('curl -fsS -o /dev/null https://example.org/')).exitCode).toBe(0);
+		expect((await sh('curl -sS -m 10 -o /dev/null https://example.com/')).exitCode).not.toBe(0);
+
+		// valueを省略したクレデンシャルは保存済みの値
+		await EgressPolicies.update(saved.id, name, policy, { client });
+		const header = { header: 'X-Sandbox-Token' };
+		const updated = await EgressPolicies.update(saved.id, name, { rules: policy.rules, credentials: { echo: header } }, { client });
+		expect(updated.vms).toEqual([sandbox.id]);
+		expect(JSON.stringify(await EgressPolicies.get(saved.id, { client }))).not.toContain(secret);
+		const r = await sh('curl -fsS https://postman-echo.com/headers');
+		expect(JSON.parse(r.stdout).headers['x-sandbox-token']).toBe(secret);
+
+		await EgressPolicies.delete(saved.id, { client });
+		expect((await Sandbox.get(sandbox.id, { client })).info.egress_policy).toBe(EgressPresets.denyAll);
+		expect((await sh('curl -sS -m 10 -o /dev/null https://example.com/')).exitCode).not.toBe(0);
+		await sandbox.attachEgressPolicy(EgressPresets.allowWeb);
+		expect((await sh('curl -fsS -o /dev/null https://example.net/')).exitCode).toBe(0);
 	});
 
 	it('スナップショットから復元したVMへポリシとCAを適用', async () => {

@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Client, Sandbox, SandboxError } from '../../src/index.js';
+import { Client, EgressPolicies, EgressPresets, Sandbox, SandboxError } from '../../src/index.js';
 
 import type { IncomingMessage, Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -101,6 +101,16 @@ beforeEach(async () => {
 			res.writeHead(204).end();
 			return;
 		}
+		if (path === '/v1/egress-policies' && req.method === 'GET')
+			return json(200, [{ id: 'deny-all', name: 'Deny all', preset: true, policy: null, vms: [] }]);
+		if (path === '/v1/egress-policies' && req.method === 'POST') return json(201, { id: 'egp-0000000a', ...JSON.parse(body), vms: [] });
+		if (path === '/v1/egress-policies/egp-0000000a' && req.method === 'PUT')
+			return json(200, { id: 'egp-0000000a', ...JSON.parse(body), vms: [] });
+		if (path === '/v1/egress-policies/egp-0000000a' && req.method === 'GET') return json(200, { id: 'egp-0000000a', vms: [] });
+		if ((path === '/v1/egress-policies/egp-0000000a' && req.method === 'DELETE') || path === '/v1/vms/vm-0123abcd/egress-policy') {
+			res.writeHead(204).end();
+			return;
+		}
 		if (path === '/v1/vms/vm-0123abcd/egress' && req.method === 'PUT') {
 			res.writeHead(204).end();
 			return;
@@ -165,6 +175,29 @@ describe('Sandbox', () => {
 			'PUT /v1/vms/vm-0123abcd/egress {"rules":[{"host":"*"}]}',
 			'PUT /v1/vms/vm-0123abcd/egress null',
 			'GET /v1/vms/vm-0123abcd/egress/logs?limit=10 ',
+		]);
+	});
+
+	it('保存済みポリシの管理, 指定して作成, attach', async () => {
+		const policy = { rules: [{ host: 'api.github.com', credential: 'github' }], credentials: { github: { header: 'Authorization' } } };
+		expect((await EgressPolicies.list({ client: client() }))[0]?.id).toBe(EgressPresets.denyAll);
+		expect((await EgressPolicies.create('gh', policy, { client: client() })).id).toBe('egp-0000000a');
+		await EgressPolicies.update('egp-0000000a', 'gh2', policy, { client: client() });
+		await EgressPolicies.get('egp-0000000a', { client: client() });
+		await EgressPolicies.delete('egp-0000000a', { client: client() });
+		const sb = await Sandbox.create({ client: client(), egressPolicy: EgressPresets.allowWeb });
+		await Sandbox.restore('snap-0000000a', { client: client(), egressPolicy: 'egp-0000000a' });
+		await sb.attachEgressPolicy('egp-0000000a');
+		expect(sb.info.egress_policy).toBe('egp-0000000a');
+		expect(requests.map(r => `${r.method} ${r.url} ${r.body}`)).toEqual([
+			'GET /v1/egress-policies ',
+			`POST /v1/egress-policies ${JSON.stringify({ name: 'gh', policy })}`,
+			`PUT /v1/egress-policies/egp-0000000a ${JSON.stringify({ name: 'gh2', policy })}`,
+			'GET /v1/egress-policies/egp-0000000a ',
+			'DELETE /v1/egress-policies/egp-0000000a ',
+			'POST /v1/vms?wait=ready&timeout=120000ms {"egress_policy":"allow-web"}',
+			'POST /v1/snapshots/snap-0000000a/restore?wait=ready&timeout=120000ms {"egress_policy":"egp-0000000a"}',
+			'PUT /v1/vms/vm-0123abcd/egress-policy {"policy_id":"egp-0000000a"}',
 		]);
 	});
 

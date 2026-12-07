@@ -94,6 +94,7 @@ export class Sandbox {
 		if (opts.idleTimeout !== undefined) body.idle_timeout = opts.idleTimeout;
 		if (opts.name !== undefined) body.name = opts.name;
 		if (opts.egress !== undefined) body.egress = opts.egress;
+		if (opts.egressPolicy !== undefined) body.egress_policy = opts.egressPolicy;
 		const info = await client.api<SandboxInfo>('POST', '/v1/vms', body, readyQuery(opts.readyTimeout));
 		return new Sandbox(client, info);
 	}
@@ -104,6 +105,7 @@ export class Sandbox {
 		if (opts.idleTimeout !== undefined) body.idle_timeout = opts.idleTimeout;
 		if (opts.name !== undefined) body.name = opts.name;
 		if (opts.egress !== undefined) body.egress = opts.egress;
+		if (opts.egressPolicy !== undefined) body.egress_policy = opts.egressPolicy;
 		const info = await client.api<SandboxInfo>(
 			'POST',
 			`/v1/snapshots/${encodeURIComponent(snapshotId)}/restore`,
@@ -190,6 +192,12 @@ export class Sandbox {
 	// 全体を置換, nullで全通信拒否
 	async updateEgress(policy: EgressPolicy | null): Promise<void> {
 		await this.client.api<void>('PUT', this.path('/egress'), policy);
+	}
+
+	// 保存済みポリシ, プリセットのID
+	async attachEgressPolicy(policyId: string): Promise<void> {
+		await this.client.api<void>('PUT', this.path('/egress-policy'), { policy_id: policyId });
+		this.info.egress_policy = policyId;
 	}
 
 	// 古い順, limitは1から1000, 省略時100

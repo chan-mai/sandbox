@@ -41,7 +41,8 @@ beforeEach(async () => {
 		if (path === '/vms/vm-0123abcd/agent/exec') return json(200, { exit_code: 0, stdout: 'ok', stderr: '' });
 		if (path === '/v1/admin/snapshots') return json(200, []);
 		if (path === '/v1/admin/vms/vm-0123abcd/egress/logs') return json(200, []);
-		if (path === '/v1/admin/vms/vm-0123abcd/egress') {
+		if (path === '/v1/admin/egress-policies') return json(200, []);
+		if (path === '/v1/admin/vms/vm-0123abcd/egress' || path === '/v1/admin/vms/vm-0123abcd/egress-policy') {
 			res.writeHead(204).end();
 			return;
 		}
@@ -103,9 +104,13 @@ describe('Admin', () => {
 		const a = admin();
 		await a.vms.updateEgress('vm-0123abcd', { rules: [] });
 		expect(await a.vms.egressLogs('vm-0123abcd', { limit: 5 })).toEqual([]);
+		await a.vms.attachEgressPolicy('vm-0123abcd', 'deny-all');
+		expect(await a.egressPolicies.list({ owner: 'bob' })).toEqual([]);
 		expect(requests.map(r => `${r.method} ${r.url}`)).toEqual([
 			'PUT /v1/admin/vms/vm-0123abcd/egress',
 			'GET /v1/admin/vms/vm-0123abcd/egress/logs?limit=5',
+			'PUT /v1/admin/vms/vm-0123abcd/egress-policy',
+			'GET /v1/admin/egress-policies?owner=bob',
 		]);
 	});
 

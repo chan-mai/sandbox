@@ -63,6 +63,7 @@ type Cluster struct {
 	egressCA *pki.CA
 	st       *store
 	egress   *egressStore
+	policies *policyStore
 	log      *slog.Logger
 	// 参加コマンドに表示する接続先
 	advertise string
@@ -80,6 +81,8 @@ type Options struct {
 	StorePath string
 	// egress.json
 	EgressPath string
+	// egress-policies.json
+	PoliciesPath string
 	// 参加コマンドに表示する接続先
 	Advertise string
 }
@@ -93,7 +96,11 @@ func Open(o Options, log *slog.Logger) (*Cluster, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Cluster{ca: o.CA, egressCA: o.EgressCA, st: st, egress: eg, log: log, advertise: o.Advertise, nodes: map[string]*node{}, vms: map[string]indexEntry{}, snaps: map[string]indexEntry{}}
+	pol, err := openPolicyStore(o.PoliciesPath)
+	if err != nil {
+		return nil, err
+	}
+	c := &Cluster{ca: o.CA, egressCA: o.EgressCA, st: st, egress: eg, policies: pol, log: log, advertise: o.Advertise, nodes: map[string]*node{}, vms: map[string]indexEntry{}, snaps: map[string]indexEntry{}}
 	for _, n := range st.nodes() {
 		c.nodes[n.ID] = &node{Node: n}
 	}
@@ -292,6 +299,7 @@ func (c *Cluster) lookup(index map[string]indexEntry, id string) (indexEntry, bo
 
 func (c *Cluster) setVM(v *VM, id string) {
 	v.Node = c.nodeName(id)
+	v.EgressPolicy = c.egress.policyIDOf(v.ID)
 	c.mu.Lock()
 	c.vms[v.ID] = indexEntry{node: id, owner: v.Owner}
 	c.mu.Unlock()
@@ -486,6 +494,9 @@ func (c *Cluster) candidates(req CreateRequest) []string {
 
 // 容量不足の503は次の候補へ
 func (c *Cluster) CreateVM(ctx context.Context, req CreateRequest, q url.Values) (VM, error) {
+	if err := c.resolveCreate(&req); err != nil {
+		return VM{}, err
+	}
 	ids := c.candidates(req)
 	if len(ids) == 0 {
 		return VM{}, fmt.Errorf("no online node allows shape vcpus=%s memory_mib=%s: %w", optInt(req.VCPUs), optInt(req.MemoryMiB), apierr.ErrNoCapacity)
@@ -493,7 +504,7 @@ func (c *Cluster) CreateVM(ctx context.Context, req CreateRequest, q url.Values)
 	var last error
 	for _, nid := range ids {
 		req.ID = c.newID("vm")
-		if err := c.beginCreate(req.ID, nid, req.Egress); err != nil {
+		if err := c.beginCreate(req.ID, nid, req.EgressPolicy, req.Egress); err != nil {
 			return VM{}, err
 		}
 		var v VM
@@ -534,8 +545,11 @@ func (c *Cluster) Restore(ctx context.Context, snapID string, req CreateRequest,
 	if err != nil {
 		return VM{}, err
 	}
+	if err := c.resolveCreate(&req); err != nil {
+		return VM{}, err
+	}
 	req.ID = c.newID("vm")
-	if err := c.beginCreate(req.ID, nid, req.Egress); err != nil {
+	if err := c.beginCreate(req.ID, nid, req.EgressPolicy, req.Egress); err != nil {
 		return VM{}, err
 	}
 	var v VM
@@ -603,7 +617,7 @@ func (c *Cluster) HasOwner(owner string) bool {
 			return true
 		}
 	}
-	return false
+	return c.hasPolicyOwner(owner)
 }
 
 // 未接続ノードがある場合は不可, 失敗時は変更済みノードを復元
@@ -630,6 +644,9 @@ func (c *Cluster) RenameOwner(ctx context.Context, from, to string) error {
 			return err
 		}
 		done = append(done, id)
+	}
+	if err := c.renamePolicyOwner(from, to); err != nil {
+		c.log.Error("rename egress policy owner failed", "from", from, "to", to, "err", err)
 	}
 	c.mu.Lock()
 	for _, index := range []map[string]indexEntry{c.vms, c.snaps} {

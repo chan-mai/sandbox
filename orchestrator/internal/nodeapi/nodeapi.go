@@ -115,6 +115,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/snapshots/{id}/restore", s.restoreSnapshot)
 	mux.HandleFunc("PUT /v1/vms/{id}/egress", s.putEgress)
 	mux.HandleFunc("GET /v1/vms/{id}/egress/logs", s.egressLogs)
+	mux.HandleFunc("POST /v1/egress/validate", s.validateEgress)
 	mux.HandleFunc("GET /v1/egress/csr", s.egressCSR)
 	mux.HandleFunc("PUT /v1/egress/ca", s.putEgressCA)
 	mux.HandleFunc("POST /v1/owners/rename", func(w http.ResponseWriter, r *http.Request) {
@@ -223,6 +224,20 @@ func (s *Server) putEgress(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.m.SetEgress(r.PathValue("id"), pol); err != nil {
 		s.writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// gatewayの保存済みポリシ用
+func (s *Server) validateEgress(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errorBody("invalid request body: "+err.Error()))
+		return
+	}
+	if _, err := egress.ParsePolicy(bytes.TrimSpace(raw)); err != nil {
+		writeJSON(w, http.StatusBadRequest, errorBody(err.Error()))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

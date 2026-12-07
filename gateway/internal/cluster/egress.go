@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -16,7 +17,9 @@ import (
 
 // クレデンシャルを平文で保持, 0600
 type egressEntry struct {
-	Node      string          `json:"node"`
+	Node string `json:"node"`
+	// 保存済みポリシ, プリセットのID, 空は直接指定
+	PolicyID  string          `json:"policy_id,omitempty"`
 	Policy    json.RawMessage `json:"policy"`
 	UpdatedAt time.Time       `json:"updated_at"`
 }
@@ -65,7 +68,7 @@ func (s *egressStore) get(vmID string) (egressEntry, bool) {
 }
 
 // policy未指定時は削除
-func (s *egressStore) set(vmID, node string, policy json.RawMessage) error {
+func (s *egressStore) set(vmID, node, policyID string, policy json.RawMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if isNull(policy) {
@@ -74,7 +77,7 @@ func (s *egressStore) set(vmID, node string, policy json.RawMessage) error {
 		}
 		delete(s.data, vmID)
 	} else {
-		s.data[vmID] = egressEntry{Node: node, Policy: policy, UpdatedAt: time.Now().UTC()}
+		s.data[vmID] = egressEntry{Node: node, PolicyID: policyID, Policy: policy, UpdatedAt: time.Now().UTC()}
 	}
 	return s.save()
 }
@@ -128,18 +131,45 @@ func (s *egressStore) ofNode(node string) map[string]json.RawMessage {
 	return out
 }
 
+func (s *egressStore) attachedTo(policyID string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []string{}
+	for id, e := range s.data {
+		if e.PolicyID == policyID {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// 未登録はDeny all
+func (s *egressStore) policyIDOf(vmID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.data[vmID]
+	switch {
+	case !ok:
+		return PresetDenyAll
+	case e.PolicyID == "":
+		return PolicyCustom
+	}
+	return e.PolicyID
+}
+
 func isNull(raw json.RawMessage) bool {
 	t := bytes.TrimSpace(raw)
 	return len(t) == 0 || bytes.Equal(t, []byte("null"))
 }
 
 // 作成要求の送信前に保存, 失敗時は削除
-func (c *Cluster) beginCreate(vmID, node string, policy json.RawMessage) error {
+func (c *Cluster) beginCreate(vmID, node, policyID string, policy json.RawMessage) error {
 	if isNull(policy) {
 		return nil
 	}
 	c.egress.setPending(vmID, true)
-	if err := c.egress.set(vmID, node, policy); err != nil {
+	if err := c.egress.set(vmID, node, policyID, policy); err != nil {
 		c.egress.setPending(vmID, false)
 		return err
 	}
@@ -151,21 +181,25 @@ func (c *Cluster) endCreate(vmID string, policy json.RawMessage, ok bool) {
 		return
 	}
 	if !ok {
-		if err := c.egress.set(vmID, "", nil); err != nil {
+		if err := c.egress.set(vmID, "", "", nil); err != nil {
 			c.log.Error("delete egress policy", "vm", vmID, "err", err)
 		}
 	}
 	c.egress.setPending(vmID, false)
 }
 
-// 送信失敗時は保存内容を戻す
 func (c *Cluster) UpdateEgress(ctx context.Context, vmID string, policy json.RawMessage) error {
+	return c.updateEgress(ctx, vmID, "", policy)
+}
+
+// 送信失敗時は保存内容を戻す
+func (c *Cluster) updateEgress(ctx context.Context, vmID, policyID string, policy json.RawMessage) error {
 	nid, err := c.vmNode(vmID)
 	if err != nil {
 		return err
 	}
 	old, existed := c.egress.get(vmID)
-	if err := c.egress.set(vmID, nid, policy); err != nil {
+	if err := c.egress.set(vmID, nid, policyID, policy); err != nil {
 		return err
 	}
 	if isNull(policy) {
@@ -230,7 +264,7 @@ func (c *Cluster) sendEgressCA(ctx context.Context, id string) error {
 }
 
 func (c *Cluster) forgetEgress(vmID string) {
-	if err := c.egress.set(vmID, "", nil); err != nil {
+	if err := c.egress.set(vmID, "", "", nil); err != nil {
 		c.log.Error("delete egress policy", "vm", vmID, "err", err)
 	}
 }
