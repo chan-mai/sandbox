@@ -54,7 +54,7 @@ async function confirmDelete(): Promise<void> {
 
 <template>
 	<div class="flex h-full flex-col">
-		<header class="flex items-center gap-3 border-b border-line px-5 py-3">
+		<header class="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-3 py-3 sm:px-5">
 			<NuxtLink
 				:to="back"
 				class="grid size-7 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg"
@@ -62,7 +62,7 @@ async function confirmDelete(): Promise<void> {
 			>
 				<Icon name="lucide:arrow-left" class="size-4" />
 			</NuxtLink>
-			<h1 class="text-lg font-semibold" :class="{ 'font-mono': !vm?.name }">{{ label }}</h1>
+			<h1 class="min-w-0 truncate text-lg font-semibold" :class="{ 'font-mono': !vm?.name }">{{ label }}</h1>
 			<StateBadge v-if="vm" :state="vm.state" :ready="vm.ready" />
 			<span v-if="admin && vm" class="flex items-center gap-1 text-muted"
 				><Icon name="lucide:user" class="size-3.5" />{{ vm.owner ?? '—' }}</span
@@ -70,7 +70,7 @@ async function confirmDelete(): Promise<void> {
 			<span v-if="admin && vm" class="flex items-center gap-1 text-muted"
 				><Icon name="lucide:server" class="size-3.5" />{{ vm.node ?? '—' }}</span
 			>
-			<div class="ml-auto flex items-center gap-2">
+			<div class="ml-auto flex flex-wrap items-center gap-2">
 				<AppButton v-for="a in actions" :key="a" :icon="actionIcons[a]" :disabled="isBusy" @click="act(a)">{{ actionLabels[a] }}</AppButton>
 				<AppButton
 					variant="primary"
@@ -84,9 +84,12 @@ async function confirmDelete(): Promise<void> {
 		</header>
 
 		<div v-if="notFound" class="grid flex-1 place-items-center text-muted">Machine not found.</div>
-		<div v-else-if="vm" class="flex min-h-0 flex-1">
+		<div v-else-if="vm" class="flex min-h-0 flex-1 flex-col lg:flex-row">
 			<Transition :css="false" @enter="motion.onEnter" @leave="motion.onLeave">
-				<section v-if="terminalOpen" class="flex w-[42%] min-w-80 flex-col border-r border-line bg-[#fafafa]">
+				<section
+					v-if="terminalOpen"
+					class="flex h-[40%] shrink-0 flex-col border-b border-line bg-[#fafafa] lg:h-auto lg:w-[42%] lg:min-w-80 lg:border-r lg:border-b-0"
+				>
 					<div class="flex items-center gap-2 border-b border-line px-3 py-2 text-[11px] tracking-wider text-subtle uppercase">
 						<Icon name="lucide:square-terminal" class="size-3.5" />
 						Terminal
@@ -96,7 +99,7 @@ async function confirmDelete(): Promise<void> {
 							aria-label="Hide terminal"
 							@click="terminalOpen = false"
 						>
-							<Icon name="lucide:chevrons-left" class="size-4" />
+							<Icon name="lucide:chevrons-left" class="size-4 rotate-90 lg:rotate-0" />
 						</button>
 					</div>
 					<MachineTerminal v-if="live" :vm-id="id" :live="live" class="flex-1" />
@@ -108,7 +111,7 @@ async function confirmDelete(): Promise<void> {
 
 			<section class="flex min-w-0 flex-1 flex-col">
 				<TabGroup :selected-index="tabIndex" @change="i => (tabIndex = i)">
-					<div class="flex items-center gap-2 px-5 pt-4">
+					<div class="flex items-center gap-2 px-3 pt-4 sm:px-5">
 						<button
 							v-if="!terminalOpen"
 							type="button"
@@ -118,11 +121,11 @@ async function confirmDelete(): Promise<void> {
 						>
 							<Icon name="lucide:square-terminal" class="size-4" />
 						</button>
-						<TabList class="flex gap-0.5 rounded-xl bg-raised p-1">
+						<TabList class="flex min-w-0 gap-0.5 overflow-x-auto rounded-xl bg-raised p-1">
 							<Tab v-for="t in tabs" :key="t" v-slot="{ selected }" as="template">
 								<button
 									type="button"
-									class="rounded-lg px-3 py-1 outline-none"
+									class="rounded-lg px-3 py-1 whitespace-nowrap outline-none"
 									:class="selected ? 'bg-panel font-semibold text-fg shadow-sm' : 'text-muted hover:text-fg'"
 								>
 									{{ t }}
@@ -130,7 +133,7 @@ async function confirmDelete(): Promise<void> {
 							</Tab>
 						</TabList>
 					</div>
-					<TabPanels class="min-h-0 flex-1 overflow-y-auto p-5">
+					<TabPanels class="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
 						<TabPanel class="h-full outline-none">
 							<MachineDesktop v-if="live" :vm-id="id" />
 							<MachineOffline v-else :vm="vm" :busy="isBusy" @action="act"

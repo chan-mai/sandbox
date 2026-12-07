@@ -57,7 +57,7 @@ async function submit(): Promise<void> {
 <template>
 	<AppDialog :open="open" title="Create machine" @close="emit('close')">
 		<form class="flex flex-col gap-4" @submit.prevent="submit">
-			<label class="grid grid-cols-[8rem_1fr] items-center gap-3">
+			<label class="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-3">
 				<span class="text-muted">Name</span>
 				<input
 					v-model="name"
@@ -68,7 +68,7 @@ async function submit(): Promise<void> {
 					class="rounded-xl border border-line bg-canvas px-3 py-2 outline-none focus:border-muted"
 				/>
 			</label>
-			<div v-for="f in fields" :key="f.label" class="grid grid-cols-[8rem_1fr] items-center gap-3">
+			<div v-for="f in fields" :key="f.label" class="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-3">
 				<span class="text-muted">{{ f.label }}</span>
 				<Listbox v-model="f.model.value" by="label">
 					<div class="relative">
@@ -89,7 +89,7 @@ async function submit(): Promise<void> {
 					</div>
 				</Listbox>
 			</div>
-			<div class="grid grid-cols-[8rem_1fr] items-center gap-3">
+			<div class="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-3">
 				<span class="text-muted">Egress policy</span>
 				<EgressPolicySelect v-model="egressPolicy" :policies="policies" />
 			</div>

@@ -36,7 +36,7 @@ function close(): void {
 			</div>
 		</div>
 		<form v-else class="flex flex-col gap-4" @submit.prevent="create">
-			<div class="grid grid-cols-[6rem_1fr] items-center gap-3">
+			<div class="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-3">
 				<span class="text-muted">Role</span>
 				<AccountRoleSelect v-model="role" />
 			</div>

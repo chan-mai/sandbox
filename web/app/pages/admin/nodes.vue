@@ -50,22 +50,22 @@ async function confirmDelete(): Promise<void> {
 </script>
 
 <template>
-	<div class="flex flex-col gap-5 p-6">
+	<div class="flex flex-col gap-5 p-4 sm:p-6">
 		<PageHeader title="Nodes" :count="nodes?.length">
 			<AppButton icon="lucide:plus" variant="primary" @click="adding = true">Add node</AppButton>
 		</PageHeader>
-		<div class="rounded-2xl border border-line">
-			<table class="w-full border-collapse text-left">
+		<div class="overflow-x-auto rounded-2xl border border-line">
+			<table class="w-full border-collapse text-left whitespace-nowrap">
 				<thead class="text-[11px] tracking-wider text-subtle uppercase">
 					<tr class="border-b border-line">
 						<th class="px-4 py-2.5 font-medium">Name</th>
 						<th class="px-4 py-2.5 font-medium">Status</th>
-						<th class="px-4 py-2.5 font-medium">Address</th>
-						<th class="px-4 py-2.5 font-medium">Machines</th>
-						<th class="px-4 py-2.5 font-medium">vCPU</th>
-						<th class="px-4 py-2.5 font-medium">Free memory</th>
-						<th class="px-4 py-2.5 font-medium">Version</th>
-						<th class="px-4 py-2.5 font-medium">Certificate expires</th>
+						<th class="hidden px-4 py-2.5 font-medium 2xl:table-cell">Address</th>
+						<th class="hidden px-4 py-2.5 font-medium sm:table-cell">Machines</th>
+						<th class="hidden px-4 py-2.5 font-medium md:table-cell">vCPU</th>
+						<th class="hidden px-4 py-2.5 font-medium md:table-cell">Free memory</th>
+						<th class="hidden px-4 py-2.5 font-medium 2xl:table-cell">Version</th>
+						<th class="hidden px-4 py-2.5 font-medium lg:table-cell">Certificate expires</th>
 						<th class="w-48" />
 					</tr>
 				</thead>
@@ -84,16 +84,16 @@ async function confirmDelete(): Promise<void> {
 							</span>
 							<span v-if="n.status === 'offline'" class="text-subtle"> · {{ formatRelative(n.last_seen_at) }}</span>
 						</td>
-						<td class="px-4 py-3 font-mono text-muted">{{ n.address ?? '—' }}</td>
-						<td class="px-4 py-3 text-muted">{{ n.capacity?.vms ?? '—' }}</td>
-						<td class="px-4 py-3 text-muted">
+						<td class="hidden px-4 py-3 font-mono text-muted 2xl:table-cell">{{ n.address ?? '—' }}</td>
+						<td class="hidden px-4 py-3 text-muted sm:table-cell">{{ n.capacity?.vms ?? '—' }}</td>
+						<td class="hidden px-4 py-3 text-muted md:table-cell">
 							{{ n.capacity ? `${n.capacity.vcpus_allocated} / ${n.capacity.vcpus}` : '—' }}
 						</td>
-						<td class="px-4 py-3 text-muted">
+						<td class="hidden px-4 py-3 text-muted md:table-cell">
 							{{ n.capacity ? `${formatMemory(n.capacity.memory_free_mib)} / ${formatMemory(n.capacity.memory_mib)}` : '—' }}
 						</td>
-						<td class="px-4 py-3 font-mono text-muted">{{ n.version ?? '—' }}</td>
-						<td class="px-4 py-3 text-muted">{{ formatRelative(n.cert_expires_at) }}</td>
+						<td class="hidden px-4 py-3 font-mono text-muted 2xl:table-cell">{{ n.version ?? '—' }}</td>
+						<td class="hidden px-4 py-3 text-muted lg:table-cell">{{ formatRelative(n.cert_expires_at) }}</td>
 						<td class="px-4 py-3">
 							<div class="flex justify-end gap-2">
 								<AppButton icon="lucide:ticket" :disabled="busy !== undefined" @click="issueToken(n)">Join token</AppButton>

@@ -183,7 +183,7 @@ function setValue(c: EgressCredential, value: string): void {
 						</button>
 					</div>
 				</div>
-				<div class="grid grid-cols-[6rem_1fr] items-center gap-2 pl-8">
+				<div class="grid grid-cols-[5rem_minmax(0,1fr)] items-center gap-2 sm:grid-cols-[6rem_minmax(0,1fr)] sm:pl-8">
 					<label :for="`rule-${i}-host`" class="text-muted">Host</label>
 					<input
 						:id="`rule-${i}-host`"
@@ -232,7 +232,7 @@ function setValue(c: EgressCredential, value: string): void {
 								:id="`rule-${i}-credential`"
 								:value="r.credential ?? ''"
 								:class="field"
-								class="w-64"
+								class="w-full sm:w-64"
 								@change="setText(r, 'credential', ($event.target as HTMLSelectElement).value)"
 							>
 								<option value="">None</option>
@@ -259,11 +259,14 @@ function setValue(c: EgressCredential, value: string): void {
 					<Icon name="lucide:plus" class="size-3.5" />Add credential
 				</button>
 			</div>
-			<div v-if="credentialNames.length" class="grid grid-cols-[10rem_12rem_1fr_auto] items-center gap-2">
-				<span class="text-[11px] tracking-wider text-subtle uppercase">Name</span>
-				<span class="text-[11px] tracking-wider text-subtle uppercase">Header</span>
-				<span class="text-[11px] tracking-wider text-subtle uppercase">Value</span>
-				<span />
+			<div
+				v-if="credentialNames.length"
+				class="grid grid-flow-row-dense grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[10rem_12rem_minmax(0,1fr)_auto]"
+			>
+				<span class="hidden text-[11px] tracking-wider text-subtle uppercase sm:inline">Name</span>
+				<span class="hidden text-[11px] tracking-wider text-subtle uppercase sm:inline">Header</span>
+				<span class="hidden text-[11px] tracking-wider text-subtle uppercase sm:inline">Value</span>
+				<span class="hidden sm:inline" />
 				<template v-for="(c, name) in policy.credentials" :key="name">
 					<input
 						:value="name"
@@ -279,7 +282,7 @@ function setValue(c: EgressCredential, value: string): void {
 						type="password"
 						autocomplete="new-password"
 						:class="field"
-						class="w-full font-mono"
+						class="col-span-3 w-full font-mono sm:col-span-1"
 						:placeholder="saved?.includes(String(name)) ? 'Unchanged' : 'Bearer <token>'"
 						aria-label="Value"
 						@input="setValue(c, ($event.target as HTMLInputElement).value)"

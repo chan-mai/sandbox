@@ -65,8 +65,8 @@ async function remove(path: string, done: () => void): Promise<void> {
 </script>
 
 <template>
-	<div class="flex flex-col gap-8 p-6">
-		<header class="flex items-center gap-3">
+	<div class="flex flex-col gap-8 p-4 sm:p-6">
+		<header class="flex flex-wrap items-center gap-3">
 			<NuxtLink
 				to="/admin/users"
 				class="grid size-7 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg"
@@ -74,9 +74,9 @@ async function remove(path: string, done: () => void): Promise<void> {
 			>
 				<Icon name="lucide:arrow-left" class="size-4" />
 			</NuxtLink>
-			<h1 class="text-2xl font-semibold">{{ name }}</h1>
+			<h1 class="min-w-0 truncate text-2xl font-semibold">{{ name }}</h1>
 			<span v-if="user?.disabled" class="text-warn">Disabled</span>
-			<div class="ml-auto flex items-center gap-2">
+			<div class="ml-auto flex flex-wrap items-center gap-2">
 				<AppButton icon="lucide:link" @click="enrolling = name">Enrollment link</AppButton>
 				<template v-if="user && !self">
 					<AppButton v-if="user.disabled" icon="lucide:user-check" :disabled="pending" @click="update({ disabled: false })"
@@ -88,7 +88,7 @@ async function remove(path: string, done: () => void): Promise<void> {
 			</div>
 		</header>
 
-		<dl v-if="user" class="grid max-w-md grid-cols-[6rem_1fr] items-center gap-3">
+		<dl v-if="user" class="grid max-w-md grid-cols-[6rem_minmax(0,1fr)] items-center gap-3">
 			<dt class="text-muted">Role</dt>
 			<dd>
 				<AccountRoleSelect :model-value="user.role" :disabled="self || pending" @update:model-value="role => update({ role })" />

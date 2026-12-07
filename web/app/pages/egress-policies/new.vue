@@ -19,7 +19,7 @@ async function save(body: { name: string; policy: EgressPolicy }): Promise<void>
 </script>
 
 <template>
-	<div class="flex max-w-5xl flex-col gap-6 p-6">
+	<div class="flex max-w-5xl flex-col gap-6 p-4 sm:p-6">
 		<header class="flex items-center gap-3">
 			<NuxtLink
 				to="/egress-policies"

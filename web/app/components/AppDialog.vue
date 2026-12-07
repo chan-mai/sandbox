@@ -43,10 +43,10 @@ watch(
 <template>
 	<Dialog :open="visible" class="relative z-50" @close="emit('close')">
 		<div ref="overlay" class="fixed inset-0 bg-black/20" aria-hidden="true" />
-		<div class="fixed inset-0 grid place-items-center p-4">
+		<div class="fixed inset-0 grid place-items-center p-3 sm:p-4">
 			<DialogPanel
 				ref="panel"
-				class="flex max-h-full w-full flex-col gap-5 overflow-y-auto rounded-3xl border border-line bg-panel p-6 shadow-2xl"
+				class="flex max-h-full w-full flex-col gap-5 overflow-y-auto rounded-3xl border border-line bg-panel p-5 shadow-2xl sm:p-6"
 				:class="wide ? 'max-w-4xl' : 'max-w-md'"
 			>
 				<DialogTitle class="text-base font-semibold">{{ title }}</DialogTitle>

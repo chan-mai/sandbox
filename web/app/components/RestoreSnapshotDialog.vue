@@ -11,11 +11,11 @@ const egressPolicy = ref('deny-all');
 <template>
 	<AppDialog :open="snapshot !== undefined" title="Restore snapshot" @close="emit('close')">
 		<form class="flex flex-col gap-4" @submit.prevent="emit('restore', egressPolicy)">
-			<div class="grid grid-cols-[8rem_1fr] items-center gap-3">
+			<div class="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-3">
 				<span class="text-muted">Snapshot</span>
 				<span class="font-mono">{{ snapshot?.id }}</span>
 			</div>
-			<div class="grid grid-cols-[8rem_1fr] items-center gap-3">
+			<div class="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-3">
 				<span class="text-muted">Egress policy</span>
 				<EgressPolicySelect v-model="egressPolicy" :policies="policies" />
 			</div>

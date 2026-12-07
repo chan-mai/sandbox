@@ -37,7 +37,7 @@ function close(): void {
 			</div>
 		</div>
 		<form v-else class="flex flex-col gap-4" @submit.prevent="add">
-			<label class="grid grid-cols-[6rem_1fr] items-center gap-3">
+			<label class="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-3">
 				<span class="text-muted">Name</span>
 				<input
 					v-model="name"

@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue';
 
+// drawerは狭い画面のドロワー表示, 折りたたみなし
+const props = defineProps<{ drawer?: boolean }>();
+const emit = defineEmits<{ close: [] }>();
+
 const nav = [
 	{ to: '/machines', label: 'Machines', icon: 'lucide:box' },
 	{ to: '/snapshots', label: 'Snapshots', icon: 'lucide:layers' },
@@ -17,7 +21,8 @@ const adminNav = [
 ];
 
 const collapsedKey = 'sidebar-collapsed';
-const collapsed = ref(false);
+const collapsedSetting = ref(false);
+const collapsed = computed(() => !props.drawer && collapsedSetting.value);
 const session = useAuthSession();
 const motion = useMotion('pop');
 const route = useRoute();
@@ -32,12 +37,16 @@ const sections = computed(() =>
 );
 
 onMounted(() => {
-	collapsed.value = localStorage.getItem(collapsedKey) === '1';
+	collapsedSetting.value = localStorage.getItem(collapsedKey) === '1';
 });
 
 function toggle(): void {
-	collapsed.value = !collapsed.value;
-	localStorage.setItem(collapsedKey, collapsed.value ? '1' : '0');
+	if (props.drawer) {
+		emit('close');
+		return;
+	}
+	collapsedSetting.value = !collapsedSetting.value;
+	localStorage.setItem(collapsedKey, collapsedSetting.value ? '1' : '0');
 }
 
 async function signOut(): Promise<void> {
@@ -50,7 +59,7 @@ async function signOut(): Promise<void> {
 <template>
 	<aside
 		class="flex shrink-0 flex-col rounded-3xl border border-line bg-panel py-5 shadow-sm transition-[width] duration-200"
-		:class="collapsed ? 'w-[4.25rem] items-center px-2' : 'w-64 px-4'"
+		:class="[collapsed ? 'w-[4.25rem] items-center px-2' : 'w-64 px-4', { 'h-full': drawer }]"
 	>
 		<div class="flex items-center gap-2.5" :class="collapsed ? 'flex-col gap-4' : 'px-2'">
 			<NuxtLink to="/machines" class="flex items-center gap-2.5 font-semibold" aria-label="Sandbox">
@@ -61,10 +70,10 @@ async function signOut(): Promise<void> {
 				type="button"
 				class="grid size-8 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg"
 				:class="{ 'ml-auto': !collapsed }"
-				:aria-label="collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
+				:aria-label="drawer ? 'Close menu' : collapsed ? 'Expand sidebar' : 'Collapse sidebar'"
 				@click="toggle"
 			>
-				<Icon :name="collapsed ? 'lucide:panel-left-open' : 'lucide:panel-left-close'" class="size-4" />
+				<Icon :name="drawer ? 'lucide:x' : collapsed ? 'lucide:panel-left-open' : 'lucide:panel-left-close'" class="size-4" />
 			</button>
 		</div>
 

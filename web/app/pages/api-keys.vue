@@ -60,7 +60,7 @@ function deleteKey(): Promise<void> {
 </script>
 
 <template>
-	<div class="flex flex-col gap-5 p-6">
+	<div class="flex flex-col gap-5 p-4 sm:p-6">
 		<PageHeader title="API keys" :count="apiKeys?.length">
 			<AppButton icon="lucide:plus" variant="primary" @click="creatingKey = true">Create API key</AppButton>
 		</PageHeader>
@@ -75,7 +75,7 @@ function deleteKey(): Promise<void> {
 				</div>
 			</div>
 			<form v-else class="flex flex-col gap-4" @submit.prevent="createKey">
-				<label class="grid grid-cols-[6rem_1fr] items-center gap-3">
+				<label class="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-3">
 					<span class="text-muted">Name</span>
 					<input
 						v-model="keyName"
@@ -85,7 +85,7 @@ function deleteKey(): Promise<void> {
 						class="rounded-xl border border-line bg-canvas px-3 py-2 outline-none focus:border-muted"
 					/>
 				</label>
-				<div class="grid grid-cols-[6rem_1fr] items-center gap-3">
+				<div class="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-3">
 					<span class="text-muted">Expires</span>
 					<Listbox v-model="keyExpiry" by="days">
 						<div class="relative">

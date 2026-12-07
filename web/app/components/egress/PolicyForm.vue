@@ -48,7 +48,7 @@ function submit(): void {
 
 <template>
 	<form class="flex flex-col gap-5" @submit.prevent="submit">
-		<label class="grid max-w-md grid-cols-[4rem_1fr] items-center gap-3">
+		<label class="grid max-w-md grid-cols-[4rem_minmax(0,1fr)] items-center gap-3">
 			<span class="text-muted">Name</span>
 			<input
 				v-model="name"

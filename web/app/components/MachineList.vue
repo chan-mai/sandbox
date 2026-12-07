@@ -79,12 +79,12 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 </script>
 
 <template>
-	<div class="flex flex-col gap-5 p-6">
+	<div class="flex flex-col gap-5 p-4 sm:p-6">
 		<PageHeader :title="admin ? 'All machines' : 'Machines'" :count="vms?.length">
 			<AppButton v-if="!admin" variant="primary" icon="lucide:plus" @click="creating = true">Create machine</AppButton>
 		</PageHeader>
 
-		<label class="flex w-80 items-center gap-2 rounded-xl border border-line bg-panel px-3 py-2 focus-within:border-muted">
+		<label class="flex w-full items-center gap-2 rounded-xl border border-line bg-panel px-3 py-2 focus-within:border-muted sm:w-80">
 			<Icon name="lucide:search" class="size-4 text-subtle" />
 			<input
 				v-model="query"
@@ -99,13 +99,13 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 				<thead class="text-[11px] tracking-wider text-subtle uppercase">
 					<tr class="border-b border-line">
 						<th class="px-4 py-2.5 font-medium">Name</th>
-						<th v-if="admin" class="px-4 py-2.5 font-medium">Owner</th>
-						<th v-if="admin" class="px-4 py-2.5 font-medium">Node</th>
+						<th v-if="admin" class="hidden px-4 py-2.5 font-medium md:table-cell">Owner</th>
+						<th v-if="admin" class="hidden px-4 py-2.5 font-medium xl:table-cell">Node</th>
 						<th class="px-4 py-2.5 font-medium">State</th>
-						<th class="px-4 py-2.5 font-medium">Resources</th>
-						<th class="px-4 py-2.5 font-medium">Image</th>
-						<th class="px-4 py-2.5 font-medium">Last active</th>
-						<th class="px-4 py-2.5 font-medium">Created</th>
+						<th class="hidden px-4 py-2.5 font-medium md:table-cell">Resources</th>
+						<th class="hidden px-4 py-2.5 font-medium xl:table-cell">Image</th>
+						<th class="hidden px-4 py-2.5 font-medium sm:table-cell">Last active</th>
+						<th class="hidden px-4 py-2.5 font-medium lg:table-cell">Created</th>
 						<th class="w-24" />
 					</tr>
 				</thead>
@@ -123,13 +123,13 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 							</div>
 							<span v-else class="font-mono font-medium">{{ vm.id }}</span>
 						</td>
-						<td v-if="admin" class="px-4 py-3" :class="vm.owner ? '' : 'text-subtle'">{{ vm.owner ?? '—' }}</td>
-						<td v-if="admin" class="px-4 py-3 text-muted">{{ vm.node ?? '—' }}</td>
+						<td v-if="admin" class="hidden px-4 py-3 md:table-cell" :class="vm.owner ? '' : 'text-subtle'">{{ vm.owner ?? '—' }}</td>
+						<td v-if="admin" class="hidden px-4 py-3 text-muted xl:table-cell">{{ vm.node ?? '—' }}</td>
 						<td class="px-4 py-3"><StateBadge :state="vm.state" :ready="vm.ready" /></td>
-						<td class="px-4 py-3"><ShapeBadges :shape="vm.shape" /></td>
-						<td class="px-4 py-3 font-mono text-muted">{{ vm.image.id }}</td>
-						<td class="px-4 py-3 text-muted">{{ formatRelative(vm.last_active_at) }}</td>
-						<td class="px-4 py-3 text-muted">{{ formatRelative(vm.created_at) }}</td>
+						<td class="hidden px-4 py-3 md:table-cell"><ShapeBadges :shape="vm.shape" /></td>
+						<td class="hidden px-4 py-3 font-mono text-muted xl:table-cell">{{ vm.image.id }}</td>
+						<td class="hidden px-4 py-3 text-muted sm:table-cell">{{ formatRelative(vm.last_active_at) }}</td>
+						<td class="hidden px-4 py-3 text-muted lg:table-cell">{{ formatRelative(vm.created_at) }}</td>
 						<td class="px-2 py-3" @click.stop>
 							<div class="flex items-center justify-end gap-1">
 								<button

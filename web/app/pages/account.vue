@@ -60,10 +60,10 @@ function deletePasskey(): Promise<void> {
 </script>
 
 <template>
-	<div class="flex flex-col gap-8 p-6">
+	<div class="flex flex-col gap-8 p-4 sm:p-6">
 		<PageHeader title="Account" />
 
-		<form class="grid max-w-md grid-cols-[6rem_1fr_auto] items-center gap-3" @submit.prevent="rename">
+		<form class="grid max-w-md grid-cols-[6rem_minmax(0,1fr)_auto] items-center gap-3" @submit.prevent="rename">
 			<label for="user-name" class="text-muted">User name</label>
 			<input
 				id="user-name"
@@ -91,7 +91,7 @@ function deletePasskey(): Promise<void> {
 
 		<AppDialog :open="addingPasskey" title="Add passkey" @close="addingPasskey = false">
 			<form class="flex flex-col gap-4" @submit.prevent="createPasskey">
-				<label class="grid grid-cols-[6rem_1fr] items-center gap-3">
+				<label class="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-3">
 					<span class="text-muted">Name</span>
 					<input
 						v-model="passkeyName"

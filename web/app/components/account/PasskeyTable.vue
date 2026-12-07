@@ -6,8 +6,8 @@ const emit = defineEmits<{ delete: [PasskeyInfo] }>();
 </script>
 
 <template>
-	<div class="rounded-2xl border border-line">
-		<table class="w-full border-collapse text-left">
+	<div class="overflow-x-auto rounded-2xl border border-line">
+		<table class="w-full border-collapse text-left whitespace-nowrap">
 			<thead class="text-[11px] tracking-wider text-subtle uppercase">
 				<tr class="border-b border-line">
 					<th class="px-4 py-2.5 font-medium">Name</th>

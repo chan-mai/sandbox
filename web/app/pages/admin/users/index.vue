@@ -11,12 +11,12 @@ usePolling(async () => {
 </script>
 
 <template>
-	<div class="flex flex-col gap-5 p-6">
+	<div class="flex flex-col gap-5 p-4 sm:p-6">
 		<PageHeader title="Users" :count="users?.length">
 			<AppButton icon="lucide:user-plus" variant="primary" @click="inviting = true">Invite user</AppButton>
 		</PageHeader>
-		<div class="rounded-2xl border border-line">
-			<table class="w-full border-collapse text-left">
+		<div class="overflow-x-auto rounded-2xl border border-line">
+			<table class="w-full border-collapse text-left whitespace-nowrap">
 				<thead class="text-[11px] tracking-wider text-subtle uppercase">
 					<tr class="border-b border-line">
 						<th class="px-4 py-2.5 font-medium">Name</th>

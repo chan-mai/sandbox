@@ -17,18 +17,18 @@ usePolling(async () => {
 </script>
 
 <template>
-	<div class="flex flex-col gap-5 p-6">
+	<div class="flex flex-col gap-5 p-4 sm:p-6">
 		<PageHeader title="Images" :count="images?.length" />
-		<div class="rounded-2xl border border-line">
-			<table class="w-full border-collapse text-left">
+		<div class="overflow-x-auto rounded-2xl border border-line">
+			<table class="w-full border-collapse text-left whitespace-nowrap">
 				<thead class="text-[11px] tracking-wider text-subtle uppercase">
 					<tr class="border-b border-line">
 						<th class="px-4 py-2.5 font-medium">ID</th>
-						<th class="px-4 py-2.5 font-medium">Source</th>
-						<th class="px-4 py-2.5 font-medium">Firecracker</th>
+						<th class="hidden px-4 py-2.5 font-medium 2xl:table-cell">Source</th>
+						<th class="hidden px-4 py-2.5 font-medium xl:table-cell">Firecracker</th>
 						<th class="px-4 py-2.5 font-medium">Kernel</th>
-						<th class="px-4 py-2.5 font-medium">Machines</th>
-						<th class="px-4 py-2.5 font-medium">Snapshots</th>
+						<th class="hidden px-4 py-2.5 font-medium sm:table-cell">Machines</th>
+						<th class="hidden px-4 py-2.5 font-medium sm:table-cell">Snapshots</th>
 						<th class="px-4 py-2.5 font-medium">Registered</th>
 					</tr>
 				</thead>
@@ -42,11 +42,13 @@ usePolling(async () => {
 								>
 							</span>
 						</td>
-						<td class="max-w-md truncate px-4 py-3 font-mono text-muted" :title="img.source">{{ img.source ?? '—' }}</td>
-						<td class="px-4 py-3 text-muted">{{ img.firecracker_version }}</td>
+						<td class="hidden px-4 py-3 font-mono text-muted 2xl:table-cell" :title="img.source">
+							<span class="block max-w-xs truncate">{{ img.source ?? '—' }}</span>
+						</td>
+						<td class="hidden px-4 py-3 text-muted xl:table-cell">{{ img.firecracker_version }}</td>
 						<td class="px-4 py-3 text-muted">{{ img.kernel_version }} ({{ img.arch }})</td>
-						<td class="px-4 py-3 text-muted">{{ img.vms }}</td>
-						<td class="px-4 py-3 text-muted">{{ img.snapshots }}</td>
+						<td class="hidden px-4 py-3 text-muted sm:table-cell">{{ img.vms }}</td>
+						<td class="hidden px-4 py-3 text-muted sm:table-cell">{{ img.snapshots }}</td>
 						<td class="px-4 py-3 text-muted">{{ formatRelative(img.registered_at) }}</td>
 					</tr>
 				</tbody>

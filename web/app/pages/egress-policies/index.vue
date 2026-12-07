@@ -53,7 +53,7 @@ function remove(): Promise<void> {
 </script>
 
 <template>
-	<div class="flex flex-col gap-8 p-6">
+	<div class="flex flex-col gap-8 p-4 sm:p-6">
 		<PageHeader title="Egress policies" :count="saved?.length">
 			<AppButton icon="lucide:plus" variant="primary" @click="navigateTo('/egress-policies/new')">Create policy</AppButton>
 		</PageHeader>

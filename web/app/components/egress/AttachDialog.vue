@@ -41,11 +41,11 @@ async function submit(): Promise<void> {
 <template>
 	<AppDialog :open="vm !== undefined" title="Change egress policy" @close="emit('close')">
 		<form class="flex flex-col gap-4" @submit.prevent="submit">
-			<div class="grid grid-cols-[8rem_1fr] items-center gap-3">
+			<div class="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-3">
 				<span class="text-muted">Machine</span>
 				<span class="truncate" :class="{ 'font-mono': !vm?.name }">{{ vm?.name || vm?.id }}</span>
 			</div>
-			<div class="grid grid-cols-[8rem_1fr] items-center gap-3">
+			<div class="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-3">
 				<span class="text-muted">Egress policy</span>
 				<EgressPolicySelect v-model="selected" :policies="policies" />
 			</div>

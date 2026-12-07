@@ -319,8 +319,8 @@ watch(path, load, { immediate: true });
 						<td class="px-3 py-2 text-right font-mono whitespace-nowrap text-muted">
 							{{ e.type === 'directory' ? '' : formatBytes(e.size) }}
 						</td>
-						<td class="px-3 py-2 font-mono text-subtle">{{ e.mode }}</td>
-						<td class="px-3 py-2 text-right whitespace-nowrap text-muted">{{ formatRelative(e.modified) }}</td>
+						<td class="hidden px-3 py-2 font-mono text-subtle sm:table-cell">{{ e.mode }}</td>
+						<td class="hidden px-3 py-2 text-right whitespace-nowrap text-muted md:table-cell">{{ formatRelative(e.modified) }}</td>
 						<td class="w-0 py-1 pr-2">
 							<div class="flex justify-end gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
 								<button
