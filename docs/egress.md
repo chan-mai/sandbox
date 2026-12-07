@@ -53,12 +53,14 @@ VM内にクレデンシャルを置かずに外部APIを利用できるように
 | --- | --- |
 | `rules` | ルールの配列(最大256件) |
 | `credentials` | クレデンシャル名をキー, `header`と`value`を値とするオブジェクト(最大64件) |
-| `rules[].host` | 完全一致のホスト名, `*.example.com`(サブドメインに一致, `example.com`自体には一致しない), `*`(全ホスト), IPv4アドレスのいずれか(必須) |
+| `rules[].host` | 完全一致のホスト名, `*.example.com`(サブドメインに一致, `example.com`自体には一致しない), `*`(全ホスト), IPv4アドレス, CIDR(例: `203.0.113.0/24`)のいずれか(必須) |
 | `rules[].methods` | HTTPメソッドの配列 |
 | `rules[].path` | `/`で始まるパスのパターン(`*`は1セグメント, `**`は0個以上のセグメントに一致) |
 | `rules[].graphql` | `operations`(`query`, `mutation`, `subscription`)とオペレーション名の`names`(バッチリクエストではすべてのオペレーションが一致した場合に限定して許可) |
 | `rules[].credential` | `credentials`のキー |
-| `rules[].ports` | 53, 80, 443番以外のTCPポートの配列(`methods`, `path`, `graphql`, `credential`と併用不可, `host`に`*`は指定不可) |
+| `rules[].protocol` | `http`, `https`, `tcp`, `udp`, `icmp`のいずれか(省略時はHTTP(TCP 80番)とHTTPS(TCP 443番)の両方に適用, `ports`だけを指定して省略した場合は`tcp`として扱う, `http`は`credential`と併用不可, `tcp`, `udp`, `icmp`は`methods`, `path`, `graphql`, `credential`と併用不可) |
+| `rules[].ports` | ポート番号(数値)または`"60000-60100"`形式の範囲の文字列の配列(`protocol`が`tcp`, `udp`の場合は必須, `http`, `https`, `icmp`では指定不可, `tcp`では53, 80, 443番, `udp`では53, 443番を含むポートと範囲は指定不可) |
+| `rules[].icmp_types` | ICMPタイプ名(`echo-reply`, `destination-unreachable`, `source-quench`, `redirect`, `echo-request`, `router-advertisement`, `router-solicitation`, `time-exceeded`, `parameter-problem`, `timestamp-request`, `timestamp-reply`, `info-request`, `info-reply`, `address-mask-request`, `address-mask-reply`)の配列(`protocol`が`icmp`のルールに限定して指定可能, 省略時はすべてのタイプを許可) |
 | `credentials.<名前>.header` | 付与するヘッダ名(`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Upgrade`, `TE`, `Trailer`, `Keep-Alive`, `Proxy-Connection`は指定不可) |
 | `credentials.<名前>.value` | ヘッダの値(1バイト以上16 KiB以下, CR, LF, NULは使用不可) |
 
@@ -68,7 +70,9 @@ VM内にクレデンシャルを置かずに外部APIを利用できるように
 
 ### 共通の原則
 
-- ゲストのTCP 80番とTCP 443番への通信, ゲストのDNS(`172.16.0.1`)への問い合わせはホスト上のegressプロキシへ透過的に転送されます。それ以外の宛先へのDNS, UDP, ICMPは拒否されます。
+- ゲストのTCP 80番とTCP 443番への通信, ゲストのDNS(`172.16.0.1`)への問い合わせはホスト上のegressプロキシへ透過的に転送されます。
+  それ以外の宛先へのDNSは拒否されます。
+  UDPとICMPの通信は、`protocol`が`udp`, `icmp`のルールで許可された宛先を除いて拒否されます。
 - ルールは先頭から順に評価されます。最初に一致したルールが適用されます。
 - ポリシで許可された宛先であっても、プライベートアドレス, ループバックアドレス, リンクローカルアドレスなどの場合は接続が拒否されます。
 
@@ -85,12 +89,43 @@ VM内にクレデンシャルを置かずに外部APIを利用できるように
 - TLS終端時、どのルールにも一致しないリクエスト, HTTPのHostヘッダがSNIと異なるリクエスト, 正規化されていないパスのリクエストに対する応答は`403`です。
 - 平文のHTTP(80番)ではリクエストごとにHostヘッダで判定が行われます。`credential`を持つルールに一致する対象はHTTPSのリクエストに限定されるため、平文のHTTPのリクエストにはクレデンシャルが付与されません。
 - 一致したルールに`credential`がある場合、egressプロキシはそのヘッダを上書きして付与します。
+- `protocol`に`http`を指定したルールは平文のHTTP(80番)のリクエストに限定して適用されます。
+  クレデンシャルはHTTPSのリクエストに限定して付与されるため、`protocol`が`http`のルールには`credential`を指定できません。
+- `protocol`に`https`を指定したルールはHTTPS(443番)の接続に限定して適用されます。
+- `protocol`を省略したルールはHTTP(80番)とHTTPS(443番)の両方に適用されます。
+  `methods`, `path`, `graphql`は`protocol`が`http`, `https`のルールと`protocol`を省略したルールで指定できます。
+- `host`にIPv4アドレスまたはCIDRを指定したルールに一致する通信は、ゲストが接続先としてIPアドレスを直接指定した通信に限定されます。
+  これらのルールを指定してもホスト名の名前解決は許可されません。
+  DNSの応答はNXDOMAINのままです。
+- 平文のHTTPでは、HostヘッダのIPアドレスがIPv4アドレスとCIDRのルールの判定に使用されます。
+- HTTPSでは、SNIがIPv4アドレスとCIDRのルールの判定に使用されます。
+  IPアドレスを指定した接続ではクライアントがSNIを送信しないため、その場合は元の宛先アドレスで判定が行われます。
 
-### その他のTCPポート
+### TCP, UDP, ICMP
 
-- 80番と443番以外のTCPで、`ports`を持つルールの`host`をゲストがDNSで名前解決すると、応答に含まれるIPv4アドレスとそのポートへの接続が許可されます。
+- `protocol`が`tcp`, `udp`, `icmp`のルールの`host`に指定した名前(`*.example.com`を含む)をゲストがDNSで名前解決すると、応答に含まれるIPv4アドレスへの通信のうちルールに一致する通信が許可されます。
+  `tcp`, `udp`のルールで許可される通信はそのプロトコルで`ports`に指定したポートへの通信に限定されます。
+  `icmp`のルールで`icmp_types`を省略した場合は、宛先へのすべてのタイプのICMPが許可されます。
+  `icmp_types`を指定した場合に許可されるICMPは指定したタイプに限定されます。
+  未知のタイプ名を指定した場合と`icmp`以外のルールで`icmp_types`を指定した場合の応答は`400`です。
 - 許可の有効期間はDNSのTTLと1時間の長い方です。
-- 名前解決を経ないIPアドレスへの直接接続は許可されません。
+- `host`に名前を指定したルールでは、名前解決を経ずにIPアドレスへ直接接続する通信は許可されません。
+- `host`にIPv4アドレスまたはCIDRを指定したルールでは、ポリシの適用時点から名前解決を経ずに範囲内のアドレスへの通信が許可されます。
+- `host`に`*`を指定したルールでは、名前解決を経ずにすべての宛先アドレスへの通信が許可されます。
+  許可される通信はルールの`protocol`, `ports`, `icmp_types`に一致する通信に限定されます。
+  このルールではすべての名前の名前解決が許可されます。
+- ポリシを変更すると、それまでの名前解決によって許可されていた`tcp`, `udp`, `icmp`の宛先は破棄されます。
+  ポリシの変更にはVMのポリシの置換, attach, attach中の保存済みポリシの更新が含まれます。
+  確立済みの接続は維持されます。
+- `tcp`, `udp`, `icmp`の通信の内容は検査されません。
+  たとえば22番ポートを許可すると、SSH以外の通信も許可されます。
+- 監査ログに記録される対象は`tcp`, `udp`, `icmp`のルールに関するDNSの問い合わせに限定されます。
+  接続ごとの記録は行われません。
+- `tcp`では53, 80, 443番, `udp`では53, 443番を含むポートや範囲を指定できません。
+  DNS, HTTP, HTTPSの通信をegressプロキシ経由に限定するためです。
+  UDP 443番を除外する理由はQUIC(HTTP/3)によるHTTPSの判定の回避を防ぐためです。
+- FTPを利用する場合は`tcp`のルールの`ports`に21番と接続先サーバのパッシブモードのデータ用ポート範囲を指定します(例: `{"host":"ftp.example.com","protocol":"tcp","ports":[21,"50000-51000"]}`)。
+  アクティブモードのFTPには対応していません。
 
 ## TLS証明書と注意点
 

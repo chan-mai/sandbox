@@ -216,7 +216,7 @@ func (m *Manager) setupNetwork(e *vmEntry) error {
 	return nil
 }
 
-// HTTP, HTTPS, DNSはegressプロキシへ転送
+// HTTP, HTTPS, DNSはegressプロキシへ転送, 他はDNS連動のセットで許可
 func applyNetnsRules(nw *ImageNetwork, ns string, index int) error {
 	tapHost, err := netip.ParsePrefix(nw.HostAddress)
 	if err != nil {
@@ -227,8 +227,14 @@ func applyNetnsRules(nw *ImageNetwork, ns string, index int) error {
 delete table ip %[1]s
 table ip %[1]s {
   set %[2]s {
-    type ipv4_addr . inet_service
-    flags timeout
+    type ipv4_addr . inet_proto . inet_service
+    flags interval,timeout
+  }
+  set %[10]s {
+    type ipv4_addr . icmp_type
+    flags interval,timeout
+  }
+  chain %[11]s {
   }
   chain prerouting {
     type nat hook prerouting priority dstnat; policy accept;
@@ -241,7 +247,9 @@ table ip %[1]s {
     type filter hook forward priority filter; policy drop;
     ct state established,related accept
     iifname "%[3]s" oifname "%[4]s" ct status dnat accept
-    iifname "%[3]s" oifname "%[4]s" ip daddr . tcp dport @%[2]s accept
+    iifname "%[3]s" oifname "%[4]s" jump %[11]s
+    iifname "%[3]s" oifname "%[4]s" ip daddr . meta l4proto . th dport @%[2]s accept
+    iifname "%[3]s" oifname "%[4]s" ip daddr . icmp type @%[10]s accept
     iifname "%[3]s" meta l4proto tcp reject with tcp reset
     iifname "%[3]s" reject with icmp type admin-prohibited
   }
@@ -250,7 +258,7 @@ table ip %[1]s {
     oifname "%[4]s" masquerade
   }
 }
-`, egress.NetnsTable, egress.TCPAllowSet, nw.Tap, nsVeth, host, tapHost.Addr(), egress.HTTPPort, egress.HTTPSPort, egress.DNSPort), "ip", "netns", "exec", ns, "nft", "-f", "-")
+`, egress.NetnsTable, egress.L4AllowSet, nw.Tap, nsVeth, host, tapHost.Addr(), egress.HTTPPort, egress.HTTPSPort, egress.DNSPort, egress.ICMPAllowSet, egress.StaticChain), "ip", "netns", "exec", ns, "nft", "-f", "-")
 }
 
 func (m *Manager) egressNetwork(e *vmEntry) egress.VMNetwork {

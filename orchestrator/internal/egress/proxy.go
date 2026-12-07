@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,7 +81,8 @@ type Proxy struct {
 	// テスト時の差替え用
 	dial        func(ctx context.Context, network, addr string) (net.Conn, error)
 	dnsUpstream string
-	allowTCP    func(netns string, addrs []dnsAddr, ports []int) error
+	nft         func(netns, script string) error
+	origDst     func(netns string, remote netip.AddrPort) (netip.Addr, error)
 	transport   *http.Transport
 
 	issuer atomic.Pointer[issuer]
@@ -90,7 +92,7 @@ type Proxy struct {
 }
 
 func NewProxy(log *slog.Logger, dnsUpstream string) *Proxy {
-	p := &Proxy{log: log, dnsUpstream: dnsUpstream, vms: map[string]*vmProxy{}, allowTCP: allowTCP}
+	p := &Proxy{log: log, dnsUpstream: dnsUpstream, vms: map[string]*vmProxy{}, nft: nftInNetns, origDst: originalDst}
 	d := &net.Dialer{Timeout: dialTimeout, Control: func(_, address string, _ syscall.RawConn) error {
 		ap, err := netip.ParseAddrPort(address)
 		if err != nil || blockedAddr(ap.Addr()) {
@@ -187,6 +189,12 @@ func (p *Proxy) SetPolicy(id string, pol *Policy) error {
 		return fmt.Errorf("vm %s is not registered", id)
 	}
 	v.policy.Store(pol)
+	// 旧ポリシの許可を破棄, 確立済み接続は維持
+	if v.net.Netns != "" {
+		if err := p.nft(v.net.Netns, resetScript(pol)); err != nil {
+			p.log.Error("reset egress allow sets", "vm", id, "err", err)
+		}
+	}
 	return nil
 }
 
@@ -363,6 +371,12 @@ func (v *vmProxy) handleTLS(c net.Conn) {
 	}
 	c.SetReadDeadline(time.Time{})
 	host := NormalizeHost(hello.ServerName)
+	// IPアドレス宛てはSNIなし
+	if remote, err := netip.ParseAddrPort(c.RemoteAddr().String()); host == "" && err == nil {
+		if a, err := v.p.origDst(v.net.Netns, remote); err == nil {
+			host = a.String()
+		}
+	}
 	e := LogEntry{Protocol: "tls", Host: host}
 	pol := v.policy.Load()
 	switch {
@@ -620,12 +634,12 @@ func (v *vmProxy) resolve(msg []byte, network string) []byte {
 		out, _ := dnsErrorResponse(q, dnsmessage.RCodeServerFailure)
 		return out
 	}
-	if ports := pol.TCPPorts(name); len(ports) > 0 {
+	if grants := pol.Grants(name); len(grants) > 0 {
 		addrs, _ := parseDNSAddrs(resp)
 		addrs = filterPublic(addrs)
 		if len(addrs) > 0 {
-			if err := v.p.allowTCP(v.net.Netns, addrs, ports); err != nil {
-				v.p.log.Error("allow tcp destinations", "vm", v.id, "err", err)
+			if err := v.p.allow(v.net.Netns, addrs, grants); err != nil {
+				v.p.log.Error("allow destinations", "vm", v.id, "err", err)
 			}
 		}
 	}
@@ -674,29 +688,103 @@ func (p *Proxy) forwardDNS(msg []byte, network string) ([]byte, error) {
 	return resp, err
 }
 
-// 名前空間内nftablesのセットへ追加, 既存要素は期限更新
-func allowTCP(netns string, addrs []dnsAddr, ports []int) error {
-	var add, refresh strings.Builder
-	for _, a := range addrs {
-		ttl := max(a.TTL, minAllowTTL)
-		for _, port := range ports {
-			el := fmt.Sprintf("%s . %d", a.Addr, port)
-			fmt.Fprintf(&refresh, "destroy element ip %s %s { %s }\n", NetnsTable, TCPAllowSet, el)
-			fmt.Fprintf(&add, "add element ip %s %s { %s timeout %ds }\n", NetnsTable, TCPAllowSet, el, int(ttl.Seconds()))
+// network.goのnftables定義と一致
+const (
+	NetnsTable   = "sandbox"
+	L4AllowSet   = "l4_allow"
+	ICMPAllowSet = "icmp_allow"
+	// *, IPv4アドレス, CIDRの規則
+	StaticChain = "static"
+)
+
+// 区間セットは重複不可のため結合
+func grantElements(addr netip.Addr, grants []Grant, timeout string) (l4, icmp []string) {
+	ranges := map[string][]PortRange{}
+	for _, g := range grants {
+		ranges[g.Protocol] = append(ranges[g.Protocol], g.Ports...)
+	}
+	for _, proto := range []string{ProtoTCP, ProtoUDP} {
+		for _, pr := range mergeRanges(ranges[proto]) {
+			l4 = append(l4, fmt.Sprintf("%s . %s . %s%s", addr, proto, pr, timeout))
 		}
 	}
-	err := nftInNetns(netns, refresh.String()+add.String())
+	for _, pr := range mergeRanges(ranges[ProtoICMP]) {
+		icmp = append(icmp, fmt.Sprintf("%s . %s%s", addr, pr, timeout))
+	}
+	return l4, icmp
+}
+
+func mergeRanges(in []PortRange) []PortRange {
+	rs := slices.Clone(in)
+	slices.SortFunc(rs, func(a, b PortRange) int { return a.Lo - b.Lo })
+	var out []PortRange
+	for _, r := range rs {
+		if n := len(out); n > 0 && r.Lo <= out[n-1].Hi+1 {
+			out[n-1].Hi = max(out[n-1].Hi, r.Hi)
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func elementScript(l4, icmp []string) string {
+	var b strings.Builder
+	if len(l4) > 0 {
+		fmt.Fprintf(&b, "add element ip %s %s { %s }\n", NetnsTable, L4AllowSet, strings.Join(l4, ", "))
+	}
+	if len(icmp) > 0 {
+		fmt.Fprintf(&b, "add element ip %s %s { %s }\n", NetnsTable, ICMPAllowSet, strings.Join(icmp, ", "))
+	}
+	return b.String()
+}
+
+// セットを空にし静的な宛先をチェインへ登録, セットは包含する区間を追加不可
+func resetScript(pol *Policy) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "flush set ip %[1]s %[2]s\nflush set ip %[1]s %[3]s\nflush chain ip %[1]s %[4]s\n", NetnsTable, L4AllowSet, ICMPAllowSet, StaticChain)
+	if pol == nil {
+		return b.String()
+	}
+	for _, g := range pol.StaticGrants() {
+		var vals []string
+		for _, pr := range mergeRanges(g.Ports) {
+			vals = append(vals, pr.String())
+		}
+		match := fmt.Sprintf("meta l4proto %s th dport", g.Protocol)
+		if g.Protocol == ProtoICMP {
+			match = "icmp type"
+		}
+		fmt.Fprintf(&b, "add rule ip %s %s ip daddr %s %s { %s } accept\n", NetnsTable, StaticChain, g.Prefix, match, strings.Join(vals, ", "))
+	}
+	return b.String()
+}
+
+// 既存要素は削除後に追加し期限更新
+func (p *Proxy) allow(netns string, addrs []dnsAddr, grants []Grant) error {
+	var l4, icmp []string
+	for _, a := range addrs {
+		ttl := max(a.TTL, minAllowTTL)
+		x, y := grantElements(a.Addr, grants, fmt.Sprintf(" timeout %ds", int(ttl.Seconds())))
+		l4, icmp = append(l4, x...), append(icmp, y...)
+	}
+	add := elementScript(l4, icmp)
+	var refresh strings.Builder
+	for _, set := range []struct {
+		name string
+		els  []string
+	}{{L4AllowSet, l4}, {ICMPAllowSet, icmp}} {
+		for _, el := range set.els {
+			el, _, _ = strings.Cut(el, " timeout ")
+			fmt.Fprintf(&refresh, "destroy element ip %s %s { %s }\n", NetnsTable, set.name, el)
+		}
+	}
+	err := p.nft(netns, refresh.String()+add)
 	if err != nil {
-		err = nftInNetns(netns, add.String())
+		err = p.nft(netns, add)
 	}
 	return err
 }
-
-// network.goのnftables定義と一致
-const (
-	NetnsTable  = "sandbox"
-	TCPAllowSet = "tcp_allow"
-)
 
 func nftInNetns(netns, script string) error {
 	cmd := exec.Command("ip", "netns", "exec", netns, "nft", "-f", "-")

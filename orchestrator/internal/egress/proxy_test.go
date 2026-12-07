@@ -118,14 +118,10 @@ func newTestEnv(t *testing.T, policy string) *testEnv {
 		return (&net.Dialer{}).DialContext(ctx, network, up.Listener.Addr().String())
 	}
 	p.transport.TLSClientConfig = &tls.Config{RootCAs: env.upPool, ServerName: "example.com"}
-	p.allowTCP = func(_ string, addrs []dnsAddr, ports []int) error {
+	p.nft = func(_, script string) error {
 		env.mu.Lock()
 		defer env.mu.Unlock()
-		for _, a := range addrs {
-			for _, port := range ports {
-				env.allowed = append(env.allowed, netip.AddrPortFrom(a.Addr, uint16(port)).String())
-			}
-		}
+		env.allowed = append(env.allowed, script)
 		return nil
 	}
 	rootPEM, interPEM, keyPEM := testCA(t)
@@ -315,6 +311,19 @@ func TestProxySpliceAndDeny(t *testing.T) {
 	}
 }
 
+func TestProxyTLSWithoutSNI(t *testing.T) {
+	env := newTestEnv(t, `{"rules":[{"host":"203.0.113.0/24","methods":["GET"]}]}`)
+	// IPアドレス宛てはconntrackの元の宛先で判定
+	env.p.origDst = func(_ string, _ netip.AddrPort) (netip.Addr, error) { return netip.MustParseAddr("203.0.113.5"), nil }
+	if code, body := do(t, env.client("203.0.113.5", env.rootPool, false), "GET", "https://203.0.113.5/", ""); code != 200 || body != "upstream ok" {
+		t.Errorf("cidr: %d %s", code, body)
+	}
+	env.p.origDst = func(_ string, _ netip.AddrPort) (netip.Addr, error) { return netip.MustParseAddr("198.51.100.1"), nil }
+	if code, _ := do(t, env.client("198.51.100.1", env.rootPool, false), "GET", "https://198.51.100.1/", ""); code != 0 {
+		t.Errorf("outside cidr: %d", code)
+	}
+}
+
 func TestProxyNoPolicy(t *testing.T) {
 	env := newTestEnv(t, "")
 	if code, _ := do(t, env.client("example.com", env.upPool, false), "GET", "https://example.com/", ""); code != 0 {
@@ -369,11 +378,21 @@ func TestProxyDNS(t *testing.T) {
 	if rc := query(t, "db.example.com."); rc != dnsmessage.RCodeSuccess {
 		t.Errorf("tcp rule name: %v", rc)
 	}
+	if rc := query(t, "time.example.com."); rc != dnsmessage.RCodeSuccess {
+		t.Errorf("udp rule name: %v", rc)
+	}
 	env.mu.Lock()
-	allowed := env.allowed
+	allowed := strings.Join(env.allowed, "")
 	env.mu.Unlock()
-	if len(allowed) != 1 || allowed[0] != "192.0.2.1:5432" {
-		t.Errorf("allowed tcp destinations: %v", allowed)
+	for _, want := range []string{
+		"add element ip sandbox l4_allow { 192.0.2.1 . tcp . 5432 timeout 3600s, 192.0.2.1 . tcp . 6000-6010 timeout 3600s }",
+		"add element ip sandbox l4_allow { 192.0.2.1 . udp . 123 timeout 3600s }",
+		"add element ip sandbox icmp_allow { 192.0.2.1 . 0-255 timeout 3600s }",
+		"destroy element ip sandbox l4_allow { 192.0.2.1 . tcp . 6000-6010 }",
+	} {
+		if !strings.Contains(allowed, want) {
+			t.Errorf("missing %q in\n%s", want, allowed)
+		}
 	}
 }
 

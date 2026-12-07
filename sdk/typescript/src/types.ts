@@ -46,7 +46,7 @@ export type SnapshotInfo = {
 };
 
 export type EgressRule = {
-	// 完全一致, *.で始まるサブドメイン, *で全ホスト
+	// 完全一致, *.で始まるサブドメイン, *で全ホスト, IPv4アドレス, CIDR
 	host: string;
 	methods?: string[];
 	// *は1セグメント, **は0個以上のセグメント
@@ -57,9 +57,31 @@ export type EgressRule = {
 	};
 	// credentialsのキー, HTTPSのみ付与
 	credential?: string;
-	// 53, 80, 443番以外のTCP接続先, 他の条件と併用不可
-	ports?: number[];
+	// 省略時http/https, portsのみ指定時tcp
+	protocol?: 'http' | 'https' | 'tcp' | 'udp' | 'icmp';
+	// tcp, udpの宛先, 番号または"60000-60100"
+	// tcpの53, 80, 443番, udpの53, 443番不可
+	ports?: (number | string)[];
+	// icmpのみ, 省略時は全タイプ
+	icmp_types?: ICMPType[];
 };
+
+export type ICMPType =
+	| 'echo-reply'
+	| 'destination-unreachable'
+	| 'source-quench'
+	| 'redirect'
+	| 'echo-request'
+	| 'router-advertisement'
+	| 'router-solicitation'
+	| 'time-exceeded'
+	| 'parameter-problem'
+	| 'timestamp-request'
+	| 'timestamp-reply'
+	| 'info-request'
+	| 'info-reply'
+	| 'address-mask-request'
+	| 'address-mask-reply';
 
 export type EgressCredential = {
 	header: string;

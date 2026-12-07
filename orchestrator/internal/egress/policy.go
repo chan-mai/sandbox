@@ -12,6 +12,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -27,15 +28,96 @@ type Policy struct {
 }
 
 type Rule struct {
-	// 完全一致, *.で始まるサブドメイン, *で全ホスト
+	// 完全一致, *.で始まるサブドメイン, *で全ホスト, IPv4アドレス, CIDR
 	Host    string   `json:"host"`
 	Methods []string `json:"methods,omitempty"`
 	// *は1セグメント, **は0個以上のセグメント
 	Path       string   `json:"path,omitempty"`
 	GraphQL    *GraphQL `json:"graphql,omitempty"`
 	Credential string   `json:"credential,omitempty"`
-	// 53, 80, 443番以外のTCP中継, 他の条件と併用不可
-	Ports []int `json:"ports,omitempty"`
+	// 省略時はhttp, https両方, portsのみ指定時はtcp
+	Protocol string `json:"protocol,omitempty"`
+	// tcp, udpの宛先ポート
+	Ports []PortRange `json:"ports,omitempty"`
+	// icmpのみ, 省略時は全タイプ
+	ICMPTypes []string `json:"icmp_types,omitempty"`
+}
+
+const (
+	ProtoHTTP  = "http"
+	ProtoHTTPS = "https"
+	ProtoTCP   = "tcp"
+	ProtoUDP   = "udp"
+	ProtoICMP  = "icmp"
+)
+
+// nftのicmp_type名
+var icmpTypes = map[string]int{
+	"echo-reply":              0,
+	"destination-unreachable": 3,
+	"source-quench":           4,
+	"redirect":                5,
+	"echo-request":            8,
+	"router-advertisement":    9,
+	"router-solicitation":     10,
+	"time-exceeded":           11,
+	"parameter-problem":       12,
+	"timestamp-request":       13,
+	"timestamp-reply":         14,
+	"info-request":            15,
+	"info-reply":              16,
+	"address-mask-request":    17,
+	"address-mask-reply":      18,
+}
+
+// egressプロキシ経由の通信, QUICとの重複を除外
+var reservedPorts = map[string][]int{ProtoTCP: {53, 80, 443}, ProtoUDP: {53, 443}}
+
+// JSONは数値または"開始-終了"
+type PortRange struct{ Lo, Hi int }
+
+func (r PortRange) String() string {
+	if r.Lo == r.Hi {
+		return strconv.Itoa(r.Lo)
+	}
+	return fmt.Sprintf("%d-%d", r.Lo, r.Hi)
+}
+
+func (r PortRange) MarshalJSON() ([]byte, error) {
+	if r.Lo == r.Hi {
+		return json.Marshal(r.Lo)
+	}
+	return json.Marshal(r.String())
+}
+
+func (r *PortRange) UnmarshalJSON(b []byte) error {
+	var n int
+	if err := json.Unmarshal(b, &n); err == nil {
+		r.Lo, r.Hi = n, n
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("port must be a number or a range string such as \"60000-60100\"")
+	}
+	lo, hi, found := strings.Cut(s, "-")
+	a, err1 := strconv.Atoi(lo)
+	b2, err2 := a, error(nil)
+	if found {
+		b2, err2 = strconv.Atoi(hi)
+	}
+	if err1 != nil || err2 != nil {
+		return fmt.Errorf("invalid port range %q", s)
+	}
+	r.Lo, r.Hi = a, b2
+	return nil
+}
+
+// DNS応答のアドレスへ許可する通信
+type Grant struct {
+	Protocol string
+	// tcp, udpはポート, icmpはタイプ
+	Ports []PortRange
 }
 
 type GraphQL struct {
@@ -120,19 +202,20 @@ func (p *Policy) normalizeRule(r *Rule) error {
 		return err
 	}
 	r.Host = host
-	if len(r.Ports) > 0 {
-		if len(r.Methods) > 0 || r.Path != "" || r.GraphQL != nil || r.Credential != "" {
-			return invalid("ports cannot be combined with methods, path, graphql or credential")
-		}
-		if r.Host == "*" {
-			return invalid(`ports require a host other than "*"`)
-		}
-		for _, port := range r.Ports {
-			if port < 1 || port > 65535 || port == 53 || port == 80 || port == 443 {
-				return invalid("port %d is not allowed, use 1-65535 except 53, 80 and 443", port)
-			}
-		}
-		return nil
+	if r.Protocol == "" && len(r.Ports) > 0 {
+		r.Protocol = ProtoTCP
+	}
+	switch {
+	case r.network():
+		return normalizeNetworkRule(r)
+	case r.Protocol != "" && r.Protocol != ProtoHTTP && r.Protocol != ProtoHTTPS:
+		return invalid("unknown protocol %q, use http, https, tcp, udp or icmp", r.Protocol)
+	case len(r.Ports) > 0:
+		return invalid("protocol %s cannot have ports", r.Protocol)
+	case len(r.ICMPTypes) > 0:
+		return invalid("icmp_types requires protocol icmp")
+	case r.Protocol == ProtoHTTP && r.Credential != "":
+		return invalid("credential requires protocol https")
 	}
 	for j, m := range r.Methods {
 		if !tokenRegexp.MatchString(m) {
@@ -178,6 +261,13 @@ func normalizeHostPattern(h string) (string, error) {
 	if a, err := netip.ParseAddr(h); err == nil && a.Is4() {
 		return h, nil
 	}
+	if strings.Contains(h, "/") {
+		pfx, err := netip.ParsePrefix(h)
+		if err != nil || !pfx.Addr().Is4() {
+			return "", invalid("invalid host %q", h)
+		}
+		return pfx.Masked().String(), nil
+	}
 	name := strings.TrimPrefix(h, "*.")
 	labels := strings.Split(name, ".")
 	if name == "" || len(name) > 253 {
@@ -201,9 +291,54 @@ func hostMatch(pattern, host string) bool {
 		return host != ""
 	case strings.HasPrefix(pattern, "*."):
 		return strings.HasSuffix(host, pattern[1:]) && len(host) > len(pattern)-1
+	case strings.Contains(pattern, "/"):
+		pfx, err1 := netip.ParsePrefix(pattern)
+		a, err2 := netip.ParseAddr(host)
+		return err1 == nil && err2 == nil && pfx.Contains(a)
 	default:
 		return pattern == host
 	}
+}
+
+func normalizeNetworkRule(r *Rule) error {
+	if len(r.Methods) > 0 || r.Path != "" || r.GraphQL != nil || r.Credential != "" {
+		return invalid("protocol %s cannot be combined with methods, path, graphql or credential", r.Protocol)
+	}
+	if len(r.ICMPTypes) > 0 && r.Protocol != ProtoICMP {
+		return invalid("icmp_types requires protocol icmp")
+	}
+	switch r.Protocol {
+	case ProtoICMP:
+		if len(r.Ports) > 0 {
+			return invalid("protocol icmp cannot have ports")
+		}
+		for _, t := range r.ICMPTypes {
+			if _, ok := icmpTypes[t]; !ok {
+				return invalid("unknown icmp type %q", t)
+			}
+		}
+		return nil
+	case ProtoTCP, ProtoUDP:
+		if len(r.Ports) == 0 {
+			return invalid("protocol %s requires ports", r.Protocol)
+		}
+	}
+	for _, pr := range r.Ports {
+		if pr.Lo < 1 || pr.Hi > 65535 || pr.Lo > pr.Hi {
+			return invalid("invalid port range %s, use 1-65535", pr)
+		}
+		for _, reserved := range reservedPorts[r.Protocol] {
+			if pr.Lo <= reserved && reserved <= pr.Hi {
+				return invalid("%s port %d is not allowed", r.Protocol, reserved)
+			}
+		}
+	}
+	return nil
+}
+
+// egressプロキシを経ずnftablesで許可
+func (r *Rule) network() bool {
+	return r.Protocol == ProtoTCP || r.Protocol == ProtoUDP || r.Protocol == ProtoICMP
 }
 
 func (r *Rule) inspects() bool {
@@ -214,7 +349,7 @@ func (p *Policy) TLSMode(host string) Mode {
 	mode := ModeDeny
 	for i := range p.Rules {
 		r := &p.Rules[i]
-		if len(r.Ports) > 0 || !hostMatch(r.Host, host) {
+		if r.network() || r.Protocol == ProtoHTTP || !hostMatch(r.Host, host) {
 			continue
 		}
 		if r.inspects() {
@@ -229,16 +364,58 @@ func (p *Policy) AllowsName(name string) bool {
 	return slices.ContainsFunc(p.Rules, func(r Rule) bool { return hostMatch(r.Host, name) })
 }
 
-// DNS応答のアドレスへの許可ポート
-func (p *Policy) TCPPorts(name string) []int {
-	var out []int
+func (p *Policy) Grants(name string) []Grant {
+	var out []Grant
 	for _, r := range p.Rules {
-		if len(r.Ports) > 0 && hostMatch(r.Host, name) {
-			out = append(out, r.Ports...)
+		if _, static := r.staticPrefix(); r.network() && !static && hostMatch(r.Host, name) {
+			out = append(out, r.grant())
 		}
 	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	return out
+}
+
+func (r *Rule) grant() Grant {
+	if r.Protocol != ProtoICMP {
+		return Grant{Protocol: r.Protocol, Ports: r.Ports}
+	}
+	if len(r.ICMPTypes) == 0 {
+		return Grant{Protocol: ProtoICMP, Ports: []PortRange{{0, 255}}}
+	}
+	g := Grant{Protocol: ProtoICMP}
+	for _, t := range r.ICMPTypes {
+		n := icmpTypes[t]
+		g.Ports = append(g.Ports, PortRange{n, n})
+	}
+	return g
+}
+
+// *, IPv4アドレス, CIDRの宛先
+func (r *Rule) staticPrefix() (netip.Prefix, bool) {
+	if r.Host == "*" {
+		return netip.PrefixFrom(netip.IPv4Unspecified(), 0), true
+	}
+	if a, err := netip.ParseAddr(r.Host); err == nil {
+		return netip.PrefixFrom(a, 32), true
+	}
+	pfx, err := netip.ParsePrefix(r.Host)
+	return pfx, err == nil
+}
+
+type StaticGrant struct {
+	Prefix netip.Prefix
+	Grant
+}
+
+// DNSを経ず許可する宛先, 規則順
+func (p *Policy) StaticGrants() []StaticGrant {
+	var out []StaticGrant
+	for i := range p.Rules {
+		r := &p.Rules[i]
+		if pfx, ok := r.staticPrefix(); ok && r.network() {
+			out = append(out, StaticGrant{pfx, r.grant()})
+		}
+	}
+	return out
 }
 
 type Request struct {
@@ -258,7 +435,10 @@ func (p *Policy) Match(req Request) (*Rule, bool) {
 	parsed := false
 	for i := range p.Rules {
 		r := &p.Rules[i]
-		if len(r.Ports) > 0 || !hostMatch(r.Host, req.Host) {
+		if r.network() || !hostMatch(r.Host, req.Host) {
+			continue
+		}
+		if r.Protocol == ProtoHTTPS && !req.Secure || r.Protocol == ProtoHTTP && req.Secure {
 			continue
 		}
 		if r.Credential != "" && !req.Secure {

@@ -103,6 +103,55 @@ describe('egressポリシによる通信制御とクレデンシャル付与', {
 		expect((await sh('curl -fsS -o /dev/null https://example.net/')).exitCode).toBe(0);
 	});
 
+	it('HTTPSのみ, TCPのポート範囲, UDP, ICMPのタイプ指定を許可, ポリシ変更で許可を破棄', async () => {
+		await sandbox.updateEgress({
+			rules: [
+				{ host: 'example.com', protocol: 'https' },
+				{ host: 'portquiz.net', protocol: 'tcp', ports: ['8000-8100'] },
+				{ host: 'time.cloudflare.com', protocol: 'udp', ports: [123] },
+				{ host: 'one.one.one.one', protocol: 'icmp', icmp_types: ['echo-request'] },
+				{ host: '8.8.4.4', protocol: 'icmp', icmp_types: ['timestamp-request'] },
+				{ host: '1.0.0.1', protocol: 'icmp' },
+			],
+		});
+		expect((await sh('curl -fsS -o /dev/null https://example.com/')).exitCode).toBe(0);
+		expect((await sh(`curl -sS -o /dev/null -w '%{http_code}' http://example.com/`)).stdout).toBe('403');
+		expect((await sh('nc -z -w 5 portquiz.net 8080')).exitCode).toBe(0);
+		expect((await sh('nc -z -w 5 portquiz.net 8200')).exitCode).not.toBe(0);
+		const ntp = await sh(
+			`python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); s.sendto(b'\\x1b'+bytes(47), ('time.cloudflare.com', 123)); print(len(s.recv(64)))"`,
+		);
+		expect(ntp).toMatchObject({ exitCode: 0, stdout: '48\n' });
+		expect((await sh('ping -c 1 -W 3 one.one.one.one')).exitCode).toBe(0);
+		expect((await sh('ping -c 1 -W 3 1.0.0.1')).exitCode).toBe(0);
+		expect((await sh('ping -c 1 -W 3 8.8.8.8')).exitCode).not.toBe(0);
+		expect((await sh('ping -c 1 -W 3 8.8.4.4')).exitCode).not.toBe(0);
+		await sandbox.updateEgress(null);
+		expect((await sh('ping -c 1 -W 3 1.0.0.1')).exitCode).not.toBe(0);
+	});
+
+	it('全プロトコルのhostで*, *.で始まるサブドメイン, CIDRを判定', async () => {
+		await sandbox.updateEgress({
+			rules: [
+				{ host: '1.1.1.0/24', protocol: 'https' },
+				{ host: '*.cloudflare.com', protocol: 'udp', ports: [123] },
+				{ host: '*', protocol: 'tcp', ports: ['8000-8100'] },
+				{ host: '1.0.0.0/24', protocol: 'icmp' },
+			],
+		});
+		expect((await sh('curl -fsS -o /dev/null https://1.1.1.1/')).exitCode).toBe(0);
+		expect((await sh('curl -sS -m 10 -o /dev/null https://1.0.0.1/')).exitCode).not.toBe(0);
+		const ntp = await sh(
+			`python3 -c "import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(5); s.sendto(b'\\x1b'+bytes(47), ('time.cloudflare.com', 123)); print(len(s.recv(64)))"`,
+		);
+		expect(ntp).toMatchObject({ exitCode: 0, stdout: '48\n' });
+		expect((await sh('nc -z -w 5 portquiz.net 8080')).exitCode).toBe(0);
+		expect((await sh('nc -z -w 5 portquiz.net 8200')).exitCode).not.toBe(0);
+		expect((await sh('ping -c 1 -W 3 1.0.0.1')).exitCode).toBe(0);
+		expect((await sh('ping -c 1 -W 3 8.8.8.8')).exitCode).not.toBe(0);
+		await sandbox.updateEgress(null);
+	});
+
 	it('スナップショットから復元したVMへポリシとCAを適用', async () => {
 		const snap = await sandbox.snapshot();
 		cleanup.push(() => Sandbox.deleteSnapshot(snap.id, { client }));

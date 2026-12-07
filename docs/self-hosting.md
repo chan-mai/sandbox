@@ -91,6 +91,9 @@ sudo ./orchestrator -image ghcr.io/chan-mai/sandbox-image:<バージョン> -sha
 
 - この機能を含むバージョンへ更新すると、egressポリシを持たない既存のVMではすべての外向き通信が拒否されます。必要に応じて`PUT /v1/vms/{id}/egress`でegressポリシを設定してください。
 - 旧バージョンの`orchestrator`では`egress`を含む作成要求に対する応答は`400`です。
+- egressルールでのプロトコル(`tcp`, `udp`, `icmp`)の指定とCIDRに対応したバージョンへ更新すると、`orchestrator`の起動時に既存のVMのネットワーク名前空間のnftablesの規則が新しい構成で再適用されます。
+  再適用時には、それまでDNSの名前解決に連動して許可されていた`tcp`, `udp`, `icmp`の宛先が破棄されます。
+  ゲストが再度名前解決すると、その宛先への通信は再び許可されます。
 - 仕様の詳細は[egress制御](egress.md)を参照してください。
 
 ## 主なオプション
