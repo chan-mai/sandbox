@@ -3,7 +3,7 @@ const plan = process.env.RELEASE_PLAN === '1';
 const preset = { preset: 'conventionalcommits' };
 
 export default {
-	branches: ['main'],
+	branches: ['develop'],
 	plugins: plan
 		? [
 				['@semantic-release/commit-analyzer', preset],

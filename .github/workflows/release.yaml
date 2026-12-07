@@ -69,14 +69,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # main先頭以外ではsemantic-releaseが公開中止
+      # develop先頭以外ではsemantic-releaseが公開中止
       - id: head
         run: |
-          latest=$(git ls-remote origin refs/heads/main | cut -f1)
+          latest=$(git ls-remote origin refs/heads/develop | cut -f1)
           if [ "$latest" = "$GITHUB_SHA" ]; then
             echo "latest=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::notice::Skipping release: $GITHUB_SHA is not the head of main ($latest)"
+            echo "::notice::Skipping release: $GITHUB_SHA is not the head of develop ($latest)"
           fi
       - if: steps.head.outputs.latest == 'true'
         uses: pnpm/action-setup@v6.1.1
