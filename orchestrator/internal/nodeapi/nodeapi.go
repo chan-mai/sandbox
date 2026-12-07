@@ -348,6 +348,11 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer up.Close()
+	relay(w, r, up)
+}
+
+// VM側終了時に要求bodyの読取りも終了
+func relay(w http.ResponseWriter, r *http.Request, up net.Conn) {
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)
 	if err := rc.Flush(); err != nil {
@@ -377,6 +382,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	up.Close()
+	r.Body.Close()
 	<-done
 }
 
