@@ -302,28 +302,25 @@ func TestMultiNode(t *testing.T) {
 	if err != nil || a.Node != "n2" || !strings.HasPrefix(a.ID, "vm-") || a.ID == "vm-00000001" {
 		t.Fatalf("create: %+v %v", a, err)
 	}
-	g.c.refreshInfo(ctx, idOf(g, "n2"))
-	g.c.refreshInfo(ctx, idOf(g, "n1"))
-	for range 3 {
-		if _, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob"}, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// n2の容量不足の503でn1へ
+	waitFor(t, "n2 capacity refreshed", func() bool { return g.freeMiB("n2") == 6144 })
+	// 更新前の空き容量でn2が先頭, 503でn1へ
+	n2.mu.Lock()
+	n2.free = 0
+	n2.mu.Unlock()
 	if b, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob"}, nil); err != nil || b.Node != "n1" {
 		t.Errorf("fallback to n1: %+v %v", b, err)
 	}
 	if _, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob"}, nil); err == nil {
 		t.Error("create without capacity succeeded")
 	}
-	if len(n1.vms) != 2 || len(n2.vms) != 4 {
+	if len(n1.vms) != 2 || len(n2.vms) != 1 {
 		t.Errorf("placement: n1=%d n2=%d", len(n1.vms), len(n2.vms))
 	}
 	four := 4
 	if _, err := g.c.CreateVM(ctx, CreateRequest{VCPUs: &four, MemoryMiB: new(int)}, nil); !errors.Is(err, apierr.ErrNoCapacity) {
 		t.Errorf("disallowed shape: %v", err)
 	}
-	if vms := g.c.ListVMs(ctx); len(vms) != 6 {
+	if vms := g.c.ListVMs(ctx); len(vms) != 3 {
 		t.Errorf("list: %d", len(vms))
 	}
 	if !g.c.HasOwner("alice") || g.c.HasOwner("carol") {
@@ -370,7 +367,7 @@ func TestMultiNode(t *testing.T) {
 	if err := g.c.RenameOwner(ctx, "bobby", "bob"); !errors.Is(err, apierr.ErrUnavailable) {
 		t.Errorf("rename with offline node: %v", err)
 	}
-	if vms := g.c.ListVMs(ctx); len(vms) != 4 {
+	if vms := g.c.ListVMs(ctx); len(vms) != 1 {
 		t.Errorf("list with offline node: %d", len(vms))
 	}
 	if !g.c.HasOwner("alice") {
@@ -393,6 +390,16 @@ func TestMultiNode(t *testing.T) {
 	if _, err := g.c.NodeByName("n2"); err == nil {
 		t.Error("deleted node reconnected")
 	}
+}
+
+func (g *testGateway) freeMiB(name string) int {
+	id := idOf(g, name)
+	g.c.mu.Lock()
+	defer g.c.mu.Unlock()
+	if n := g.c.nodes[id]; n != nil && n.info != nil {
+		return n.info.Capacity.MemoryFreeMiB
+	}
+	return -1
 }
 
 func idOf(g *testGateway, name string) string {
