@@ -2,6 +2,7 @@
 import { Listbox, ListboxButton, ListboxOption, ListboxOptions } from '@headlessui/vue';
 
 import type { SandboxInfo } from '@chan-mai/sandbox';
+import type { EgressMode } from '~/utils/egress';
 
 defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: []; created: [SandboxInfo] }>();
@@ -25,6 +26,8 @@ const name = ref('');
 const cpu = ref(imageDefault);
 const memory = ref(imageDefault);
 const idle = ref(serverDefault);
+const egressMode = ref<EgressMode>('deny');
+const egressText = ref(egressTemplate);
 const pending = ref(false);
 
 const fields = computed(() => [
@@ -36,11 +39,13 @@ const fields = computed(() => [
 async function submit(): Promise<void> {
 	pending.value = true;
 	try {
-		const body: Record<string, number | string> = {};
+		const body: Record<string, unknown> = {};
 		if (name.value.trim() !== '') body.name = name.value.trim();
 		if (cpu.value.value !== undefined) body.vcpus = cpu.value.value;
 		if (memory.value.value !== undefined) body.memory_mib = memory.value.value;
 		if (idle.value.value !== undefined) body.idle_timeout = idle.value.value;
+		const egress = egressPolicy(egressMode.value, egressText.value);
+		if (egress !== null) body.egress = egress;
 		emit('created', await api<SandboxInfo>('/v1/vms', { method: 'POST', body }));
 		name.value = '';
 	} catch (err) {
@@ -85,6 +90,10 @@ async function submit(): Promise<void> {
 						</ListboxOptions>
 					</div>
 				</Listbox>
+			</div>
+			<div class="grid grid-cols-[8rem_1fr] items-start gap-3">
+				<span class="py-2 text-muted">Egress</span>
+				<EgressPolicyField v-model:mode="egressMode" v-model:text="egressText" />
 			</div>
 			<div class="flex justify-end gap-2">
 				<AppButton @click="emit('close')">Cancel</AppButton>

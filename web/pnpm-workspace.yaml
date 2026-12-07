@@ -1,2 +1,20 @@
 allowBuilds:
   esbuild: false
+minimumReleaseAgeExclude:
+  - '@chan-mai/sandbox'
+  - '@vizejs/nuxt@0.853.0'
+  - '@vizejs/native-darwin-arm64@0.853.0'
+  - '@vizejs/native-darwin-x64@0.853.0'
+  - '@vizejs/native-linux-arm64-gnu@0.853.0'
+  - '@vizejs/native-linux-arm64-musl@0.853.0'
+  - '@vizejs/native-linux-x64-gnu@0.853.0'
+  - '@vizejs/native-linux-x64-musl@0.853.0'
+  - '@vizejs/native-win32-arm64-msvc@0.853.0'
+  - '@vizejs/native-win32-x64-msvc@0.853.0'
+  - '@vizejs/native@0.853.0'
+  - '@vizejs/nuxt-lint-config@0.853.0'
+  - '@vizejs/unplugin@0.853.0'
+  - '@vizejs/vite-plugin-musea@0.853.0'
+  - '@vizejs/vite-plugin@0.853.0'
+  - 'oxlint-plugin-vize@0.853.0'
+  - 'vize@0.853.0'

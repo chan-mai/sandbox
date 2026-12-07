@@ -18,7 +18,7 @@ const deleting = ref(false);
 const { busy, run, snapshot, remove } = useVMActions();
 const motion = useMotion('fade');
 
-const tabs = ['Desktop', 'Details', 'Ports', 'Files'] as const;
+const tabs = ['Desktop', 'Details', 'Ports', 'Egress', 'Files'] as const;
 const tabIndex = ref(0);
 
 const { refresh } = usePolling(async () => {
@@ -142,6 +142,9 @@ async function confirmDelete(): Promise<void> {
 						</TabPanel>
 						<TabPanel class="outline-none">
 							<MachinePorts :vm-id="id" />
+						</TabPanel>
+						<TabPanel class="outline-none">
+							<MachineEgress :vm-id="id" />
 						</TabPanel>
 						<TabPanel class="h-full outline-none" :unmount="false">
 							<MachineFiles v-if="live" :vm-id="id" />

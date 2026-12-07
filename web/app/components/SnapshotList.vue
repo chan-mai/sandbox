@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { SandboxInfo, SnapshotInfo } from '@chan-mai/sandbox';
+import type { EgressPolicy, SandboxInfo, SnapshotInfo } from '@chan-mai/sandbox';
 import type { Placed } from '~/utils/node';
 
 // adminは全ユーザ分, 復元不可
@@ -10,6 +10,7 @@ const prefix = computed(() => (props.admin ? '/admin' : ''));
 
 const snapshots = ref<(SnapshotInfo & Placed)[]>();
 const deleting = ref<SnapshotInfo>();
+const restoring = ref<SnapshotInfo>();
 const busy = ref<string>();
 const rows = ref<HTMLElement>();
 const toast = useToast();
@@ -27,10 +28,15 @@ const { refresh } = usePolling(async () => {
 	}
 }, 10000);
 
-async function restore(s: SnapshotInfo): Promise<void> {
+async function restore(egress: EgressPolicy | null): Promise<void> {
+	const s = restoring.value;
+	if (s === undefined) {
+		return;
+	}
 	busy.value = s.id;
 	try {
-		const vm = await api<SandboxInfo>(`/v1/snapshots/${encodeURIComponent(s.id)}/restore`, { method: 'POST', body: {} });
+		const body = egress === null ? {} : { egress };
+		const vm = await api<SandboxInfo>(`/v1/snapshots/${encodeURIComponent(s.id)}/restore`, { method: 'POST', body });
 		await navigateTo(`/machines/${vm.id}`);
 	} catch (err) {
 		toast.error(err);
@@ -88,7 +94,7 @@ async function confirmDelete(): Promise<void> {
 						<td class="px-4 py-3 text-muted">{{ formatRelative(s.created_at) }}</td>
 						<td class="px-4 py-3">
 							<div class="flex justify-end gap-2">
-								<AppButton v-if="!admin" icon="lucide:rotate-ccw" :disabled="busy !== undefined" @click="restore(s)">Restore</AppButton>
+								<AppButton v-if="!admin" icon="lucide:rotate-ccw" :disabled="busy !== undefined" @click="restoring = s">Restore</AppButton>
 								<button
 									type="button"
 									class="grid size-7 place-items-center rounded-lg text-muted hover:bg-danger/15 hover:text-danger"
@@ -108,6 +114,7 @@ async function confirmDelete(): Promise<void> {
 				<Icon name="lucide:loader-circle" class="size-5 animate-spin" />
 			</p>
 		</div>
+		<RestoreSnapshotDialog :snapshot="restoring" :pending="busy !== undefined" @close="restoring = undefined" @restore="restore" />
 		<ConfirmDialog
 			:open="deleting !== undefined"
 			title="Delete snapshot"
