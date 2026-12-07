@@ -40,6 +40,11 @@ beforeEach(async () => {
 		}
 		if (path === '/vms/vm-0123abcd/agent/exec') return json(200, { exit_code: 0, stdout: 'ok', stderr: '' });
 		if (path === '/v1/admin/snapshots') return json(200, []);
+		if (path === '/v1/admin/vms/vm-0123abcd/egress/logs') return json(200, []);
+		if (path === '/v1/admin/vms/vm-0123abcd/egress') {
+			res.writeHead(204).end();
+			return;
+		}
 		const bob = { name: 'bob', role: 'user', disabled: false, created_at: '2026-01-01T00:00:00Z', passkeys: 1, api_keys: 0 };
 		if (path === '/v1/admin/users') return json(200, [bob]);
 		if (path === '/v1/admin/users/bob.s') return json(200, { ...bob, name: 'bob.s' });
@@ -91,6 +96,16 @@ describe('Admin', () => {
 			'POST /v1/admin/vms/vm-0123abcd/stop',
 			'POST /v1/admin/vms/vm-0123abcd/access',
 			'POST /vms/vm-0123abcd/agent/exec',
+		]);
+	});
+
+	it('他ユーザのVMのegressポリシー差し替え, 監査ログ取得', async () => {
+		const a = admin();
+		await a.vms.updateEgress('vm-0123abcd', { rules: [] });
+		expect(await a.vms.egressLogs('vm-0123abcd', { limit: 5 })).toEqual([]);
+		expect(requests.map(r => `${r.method} ${r.url}`)).toEqual([
+			'PUT /v1/admin/vms/vm-0123abcd/egress',
+			'GET /v1/admin/vms/vm-0123abcd/egress/logs?limit=5',
 		]);
 	});
 

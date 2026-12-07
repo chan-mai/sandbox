@@ -29,7 +29,8 @@ in
       matchConfig.MACAddress = "02:00:00:00:00:02";
       address = [ "${cfg.guestAddress}/${toString cfg.prefixLength}" ];
       routes = [ { Gateway = cfg.hostAddress; } ];
-      dns = [ "1.1.1.1" ];
+      # egressプロキシのDNSへ転送
+      dns = [ cfg.hostAddress ];
     };
 
     # ホスト側nftablesで外向き通信を制御

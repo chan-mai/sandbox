@@ -14,7 +14,8 @@ const run = async (command: string) => {
 };
 
 beforeAll(async () => {
-	sandbox = await Sandbox.create({ client });
+	// 外部からの取得のため全宛先を許可
+	sandbox = await Sandbox.create({ client, egress: { rules: [{ host: '*' }] } });
 	cleanup.push(() => sandbox.delete());
 	arch = (await run('uname -m')).trim();
 }, 180_000);

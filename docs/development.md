@@ -23,6 +23,7 @@
 - ベーススナップショット: 新規VMは`orchestrator`起動時にバックグラウンドで作成するベーススナップショットから復元して起動します。
 - FHS互換性: `nix-ld`による動的リンカ(`/lib64/ld-linux-x86-64.so.2`)と共有ライブラリの提供, `/bin/bash`, `/usr/bin/python3`, `/usr/bin/node`, `/usr/bin/perl`などの標準パス配置, x86_64環境での32ビットx86バイナリの実行, `uv`, `pip`, `npm`で導入したソフトウェアやPlaywrightが配布するChromiumの実行に対応しています。
 - VMごとの隔離: JailerによるFirecrackerプロセスの隔離(PID名前空間を含む), cgroup v2によるCPU, メモリ, プロセス数の制限, ネットワーク名前空間とnftablesによる通信制御を実施します。
+- egress制御: ゲストのTCP 80番, TCP 443番への通信とDNSの問い合わせはホスト上のegressプロキシへ透過的に転送されます。egressプロキシはVMごとのegressポリシーに一致した通信を許可し, 一致したリクエストにクレデンシャルのヘッダを付与します。
 
 ## 開発環境の構築
 
@@ -71,4 +72,6 @@ SANDBOX_API_URL=http://127.0.0.1:7070 SANDBOX_API_TOKEN=<WebUIで発行したAPI
 SANDBOX_API_URL=http://127.0.0.1:7070 SANDBOX_API_TOKEN=<WebUIで発行したAPIキー> pnpm run test:fhs
 ```
 
-結合テストの実行前には`-shapes 2x2048`を付けて`gateway`へ参加した`orchestrator`と`gateway`を起動したうえで、WebUIでAPIキーを発行しておく必要があります。`test:fhs`の実行にはゲストからのインターネット接続が必要です。
+- 結合テストの実行前には`-shapes 2x2048`を付けて`gateway`へ参加した`orchestrator`と`gateway`を起動したうえで、WebUIでAPIキーを発行しておく必要があります。
+- `test:fhs`の実行にはゲストからのインターネット接続が必要です。
+- `test:integration`に含まれるegressの結合テストの実行にはゲストからの`postman-echo.com`, `example.com`, `example.org`へのインターネット接続が必要です。

@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/chan-mai/sandbox/orchestrator/internal/egress"
 	"github.com/chan-mai/sandbox/orchestrator/internal/firecracker"
 )
 
@@ -99,6 +100,8 @@ type vmEntry struct {
 	mu  sync.Mutex
 	vm  VM
 	dir string
+	// discard後, 待機中の操作による再作成防止
+	deleted bool
 }
 
 func (e *vmEntry) hibernatePath() string { return filepath.Join(e.dir, hibernateDir) }
@@ -122,6 +125,8 @@ type Options struct {
 	Shapes []Shape
 	// /sys/fs/cgroup直下の親cgroup名, 空で資源制限無効
 	CgroupParent string
+	// nilでegress制御無効
+	Egress *egress.Controller
 }
 
 type Manager struct {
@@ -221,6 +226,11 @@ func NewManager(ctx context.Context, imageSource string, root string, log *slog.
 	}
 	if err := m.load(); err != nil {
 		return nil, err
+	}
+	m.pruneNetns()
+	m.updateNetworks()
+	if opts.Egress != nil {
+		opts.Egress.OnRootChange(m.rebuildBases)
 	}
 	m.pruneImages()
 	m.pruneCgroups()
@@ -338,6 +348,20 @@ func (m *Manager) entry(id string) (*vmEntry, error) {
 	return e, nil
 }
 
+// 削除済みはErrNotFound, 呼び出し側でUnlock
+func (m *Manager) lockEntry(id string) (*vmEntry, error) {
+	e, err := m.entry(id)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	if e.deleted {
+		e.mu.Unlock()
+		return nil, ErrNotFound
+	}
+	return e, nil
+}
+
 func (m *Manager) Create(ctx context.Context, o CreateOptions) (VMStatus, error) {
 	shape, err := m.resolveShape(o)
 	if err != nil {
@@ -352,7 +376,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOptions) (VMStatus, error)
 	if o.ID != "" && !validID("vm", o.ID) {
 		return VMStatus{}, fmt.Errorf("invalid vm id %q: %w", o.ID, ErrInvalid)
 	}
-	nv := newVM{id: o.ID, image: m.current.info, shape: shape, idleTimeout: o.IdleTimeout, name: o.Name, owner: o.Owner}
+	nv := newVM{id: o.ID, image: m.current.info, shape: shape, idleTimeout: o.IdleTimeout, name: o.Name, owner: o.Owner, egress: o.Egress}
 	m.baseMu.Lock()
 	base := m.bases[shape.String()]
 	m.baseMu.Unlock()
@@ -365,6 +389,7 @@ func (m *Manager) Create(ctx context.Context, o CreateOptions) (VMStatus, error)
 		return VMStatus{}, err
 	}
 	m.log.Info("vm created", "id", e.vm.ID, "pid", e.vm.PID)
+	go m.ensureGuestCA(e.vm.ID)
 	return m.status(ctx, e, false), nil
 }
 
@@ -373,6 +398,7 @@ func (m *Manager) coldCreate(ctx context.Context, nv newVM) (*vmEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.setEgress(e.vm.ID, nv.egress)
 	err = func() error {
 		for _, v := range m.img.Volumes {
 			if err := createVolume(filepath.Join(e.dir, v.Image), v); err != nil {
@@ -430,8 +456,12 @@ func (m *Manager) Restore(ctx context.Context, snapID string, o CreateOptions) (
 	if err != nil {
 		return VMStatus{}, err
 	}
-	nv := newVM{id: o.ID, snapID: snapID, image: snap.Image, shape: snap.Shape, idleTimeout: o.IdleTimeout, name: o.Name, owner: o.Owner}
-	return m.restoreFrom(ctx, filepath.Join(m.snapsDir(), snapID), gen, nv)
+	nv := newVM{id: o.ID, snapID: snapID, image: snap.Image, shape: snap.Shape, idleTimeout: o.IdleTimeout, name: o.Name, owner: o.Owner, egress: o.Egress}
+	st, err := m.restoreFrom(ctx, filepath.Join(m.snapsDir(), snapID), gen, nv)
+	if err == nil {
+		go m.ensureGuestCA(st.ID)
+	}
+	return st, err
 }
 
 type newVM struct {
@@ -444,6 +474,7 @@ type newVM struct {
 	idleTimeout *int
 	name        string
 	owner       string
+	egress      *egress.Policy
 }
 
 func (m *Manager) restoreFrom(ctx context.Context, sdir string, gen *generation, nv newVM) (VMStatus, error) {
@@ -452,6 +483,8 @@ func (m *Manager) restoreFrom(ctx context.Context, sdir string, gen *generation,
 	if err != nil {
 		return VMStatus{}, err
 	}
+	// 再開前に適用
+	m.setEgress(e.vm.ID, nv.egress)
 	err = func() error {
 		// メモリ状態とディスク内容の一致維持
 		for _, v := range gen.img.Volumes {
@@ -562,7 +595,11 @@ func (m *Manager) newVMDir(nv newVM) (*vmEntry, error) {
 
 func (m *Manager) discard(e *vmEntry) {
 	e.mu.Lock()
+	e.deleted = true
 	m.kill(e)
+	if m.opts.Egress != nil {
+		m.opts.Egress.UnregisterVM(e.vm.ID)
+	}
 	m.teardownNetwork(e)
 	m.removeCgroup(e.vm.ID)
 	e.mu.Unlock()
@@ -835,11 +872,10 @@ func (m *Manager) status(ctx context.Context, e *vmEntry, probe bool) VMStatus {
 }
 
 func (m *Manager) Get(ctx context.Context, id string, probe bool) (VMStatus, error) {
-	e, err := m.entry(id)
+	e, err := m.lockEntry(id)
 	if err != nil {
 		return VMStatus{}, err
 	}
-	e.mu.Lock()
 	defer e.mu.Unlock()
 	return m.status(ctx, e, probe), nil
 }
@@ -848,11 +884,10 @@ func (m *Manager) Rename(ctx context.Context, id, name string) (VMStatus, error)
 	if err := ValidateName(name); err != nil {
 		return VMStatus{}, err
 	}
-	e, err := m.entry(id)
+	e, err := m.lockEntry(id)
 	if err != nil {
 		return VMStatus{}, err
 	}
-	e.mu.Lock()
 	defer e.mu.Unlock()
 	next := e.vm
 	next.Name = name
@@ -936,11 +971,10 @@ func (m *Manager) WaitReady(ctx context.Context, id string) (VMStatus, error) {
 
 // 休止中VMは休止イメージから復帰, 停止中VMはディスク内容からコールドブート
 func (m *Manager) Start(ctx context.Context, id string) (VMStatus, error) {
-	e, err := m.entry(id)
+	e, err := m.lockEntry(id)
 	if err != nil {
 		return VMStatus{}, err
 	}
-	e.mu.Lock()
 	defer e.mu.Unlock()
 	if processAlive(e.vm.PID, e.dir) {
 		return VMStatus{}, fmt.Errorf("vm %s is already running: %w", id, ErrConflict)
@@ -962,15 +996,16 @@ func (m *Manager) Start(ctx context.Context, id string) (VMStatus, error) {
 		m.kill(e)
 		return VMStatus{}, err
 	}
+	// ゲストのルートファイルシステムは非永続
+	go m.ensureGuestCA(id)
 	return m.status(ctx, e, false), nil
 }
 
 func (m *Manager) Stop(ctx context.Context, id string) (VMStatus, error) {
-	e, err := m.entry(id)
+	e, err := m.lockEntry(id)
 	if err != nil {
 		return VMStatus{}, err
 	}
-	e.mu.Lock()
 	defer e.mu.Unlock()
 	m.shutdown(ctx, e)
 	m.kill(e)
@@ -992,11 +1027,10 @@ func (m *Manager) Resume(ctx context.Context, id string) (VMStatus, error) {
 }
 
 func (m *Manager) setRunState(ctx context.Context, id string, fn func(*firecracker.Client) error) (VMStatus, error) {
-	e, err := m.entry(id)
+	e, err := m.lockEntry(id)
 	if err != nil {
 		return VMStatus{}, err
 	}
-	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !processAlive(e.vm.PID, e.dir) {
 		return VMStatus{}, fmt.Errorf("vm %s is %s: %w", id, m.state(ctx, e), ErrConflict)
@@ -1026,11 +1060,10 @@ func (m *Manager) CreateSnapshot(ctx context.Context, id, snapID string) (Snapsh
 	} else if !validID("snap", snapID) {
 		return Snapshot{}, fmt.Errorf("invalid snapshot id %q: %w", snapID, ErrInvalid)
 	}
-	e, err := m.entry(id)
+	e, err := m.lockEntry(id)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	e.mu.Lock()
 	defer e.mu.Unlock()
 	snap := Snapshot{ID: snapID, VMID: id, Owner: e.vm.Owner, CreatedAt: time.Now().UTC(), Image: e.vm.Image, Shape: e.vm.Shape}
 	sdir := filepath.Join(m.snapsDir(), snap.ID)
@@ -1156,7 +1189,7 @@ func (m *Manager) RenameOwner(from, to string) error {
 	for _, e := range entries {
 		e.mu.Lock()
 		var err error
-		if e.vm.Owner == from {
+		if e.vm.Owner == from && !e.deleted {
 			e.vm.Owner = to
 			err = writeJSON(filepath.Join(e.dir, vmFile), e.vm)
 		}

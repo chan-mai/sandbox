@@ -33,6 +33,11 @@ type fakeNode struct {
 	free     int
 	echoAddr string
 	renamed  []string
+	egress   map[string]string
+	created  []CreateRequest
+	caKey    *ecdsa.PrivateKey
+	caCert   string
+	caRoot   string
 }
 
 func (f *fakeNode) handler() http.Handler {
@@ -52,11 +57,49 @@ func (f *fakeNode) handler() http.Handler {
 		json.NewEncoder(w).Encode(out)
 	})
 	mux.HandleFunc("GET /v1/snapshots", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("[]")) })
+	mux.HandleFunc("PUT /v1/vms/{id}/egress", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if _, ok := f.vms[r.PathValue("id")]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"error":"not found"}`))
+			return
+		}
+		if strings.Contains(string(b), "invalid") {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":"invalid egress policy"}`))
+			return
+		}
+		if f.egress == nil {
+			f.egress = map[string]string{}
+		}
+		f.egress[r.PathValue("id")] = string(b)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /v1/egress/csr", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.caKey == nil {
+			f.caKey, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		}
+		der, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, f.caKey)
+		json.NewEncoder(w).Encode(map[string]string{"csr": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))})
+	})
+	mux.HandleFunc("PUT /v1/egress/ca", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]string
+		json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		f.caCert, f.caRoot = req["cert"], req["root"]
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("POST /v1/vms", func(w http.ResponseWriter, r *http.Request) {
 		var req CreateRequest
 		json.NewDecoder(r.Body).Decode(&req)
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.created = append(f.created, req)
 		if f.free < 2048 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			w.Write([]byte(`{"error":"insufficient host capacity"}`))
@@ -93,6 +136,12 @@ func (f *fakeNode) handler() http.Handler {
 		v.Name = req["name"]
 		f.vms[v.ID] = v
 		json.NewEncoder(w).Encode(v)
+	})
+	mux.HandleFunc("DELETE /v1/vms/{id}", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		delete(f.vms, r.PathValue("id"))
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /v1/owners/rename", func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]string
@@ -169,7 +218,11 @@ func newTestGateway(t *testing.T) *testGateway {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := Open(ca, filepath.Join(dir, "nodes.json"), ln.Addr().String(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	egressCA, err := pki.LoadEgressCA(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Open(Options{CA: ca, EgressCA: egressCA, StorePath: filepath.Join(dir, "nodes.json"), EgressPath: filepath.Join(dir, "egress.json"), Advertise: ln.Addr().String()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -500,5 +553,120 @@ func TestJoinTokenFormat(t *testing.T) {
 	}
 	if n, err := g.c.st.consumeJoin(j.Token, time.Now()); err != nil || n.ID != added.ID {
 		t.Errorf("new token: %v", err)
+	}
+}
+
+func TestEgress(t *testing.T) {
+	g := newTestGateway(t)
+	ctx := context.Background()
+	n := &fakeNode{vms: map[string]VM{}, free: 8192, echoAddr: echoServer(t)}
+	cred := g.join(t, "n1")
+	closeTunnel := g.connect(t, cred, n.handler())
+	waitFor(t, "online", func() bool { return g.status("n1") == StatusOnline })
+	waitFor(t, "egress ca", func() bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return n.caCert != ""
+	})
+	n.mu.Lock()
+	inter, err := pki.ParseCertPEM([]byte(n.caCert))
+	n.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inter.CheckSignatureFrom(g.c.egressCA.Cert); err != nil || !inter.IsCA || !inter.MaxPathLenZero {
+		t.Errorf("intermediate: ca=%v err=%v", inter.IsCA, err)
+	}
+	if inter.CheckSignatureFrom(g.c.ca.Cert) == nil {
+		t.Error("intermediate signed by the tunnel CA")
+	}
+
+	policy := json.RawMessage(`{"rules":[{"host":"*"}]}`)
+	v, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob", Egress: policy}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(n.created[0].Egress) != string(policy) {
+		t.Errorf("create request egress: %s", n.created[0].Egress)
+	}
+	if e, ok := g.c.egress.get(v.ID); !ok || string(e.Policy) != string(policy) {
+		t.Errorf("stored egress: %+v %v", e, ok)
+	}
+	plain, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g.c.egress.get(plain.ID); ok {
+		t.Error("egress stored for vm without policy")
+	}
+
+	// 不正なポリシーは保存内容を維持
+	if err := g.c.UpdateEgress(ctx, v.ID, json.RawMessage(`{"invalid":true}`)); err == nil {
+		t.Error("invalid policy accepted")
+	}
+	if e, _ := g.c.egress.get(v.ID); string(e.Policy) != string(policy) {
+		t.Errorf("policy after failed update: %s", e.Policy)
+	}
+	updated := json.RawMessage(`{"rules":[{"host":"example.com"}]}`)
+	if err := g.c.UpdateEgress(ctx, v.ID, updated); err != nil {
+		t.Fatal(err)
+	}
+
+	// orchestrator再起動時の再送
+	closeTunnel()
+	waitFor(t, "offline", func() bool { return g.status("n1") == StatusOffline })
+	n.mu.Lock()
+	n.egress = nil
+	n.caCert = ""
+	n.mu.Unlock()
+	g.connect(t, cred, n.handler())
+	waitFor(t, "resent policy", func() bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return n.egress[v.ID] == string(updated) && n.caCert != ""
+	})
+	n.mu.Lock()
+	_, resentPlain := n.egress[plain.ID]
+	n.mu.Unlock()
+	if resentPlain {
+		t.Error("policy sent for vm without policy")
+	}
+
+	// ノードで削除済みのVMは索引同期で削除
+	n.mu.Lock()
+	delete(n.vms, v.ID)
+	n.mu.Unlock()
+	g.c.syncIndex(ctx, idOf(g, "n1"))
+	if _, ok := g.c.egress.get(v.ID); ok {
+		t.Error("egress of removed vm kept")
+	}
+
+	w, err := g.c.CreateVM(ctx, CreateRequest{Owner: "bob", Egress: policy}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.c.UpdateEgress(ctx, w.ID, json.RawMessage(`null`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g.c.egress.get(w.ID); ok {
+		t.Error("egress kept after null update")
+	}
+	if err := g.c.UpdateEgress(ctx, w.ID, policy); err != nil {
+		t.Fatal(err)
+	}
+	n.mu.Lock()
+	n.vms[w.ID] = VM{ID: w.ID}
+	n.mu.Unlock()
+	g.c.DeleteVM(ctx, w.ID)
+	if _, ok := g.c.egress.get(w.ID); ok {
+		t.Error("egress kept after delete")
+	}
+
+	reopened, err := openEgressStore(g.c.egress.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reopened.data) != 0 {
+		t.Errorf("persisted entries: %v", reopened.data)
 	}
 }

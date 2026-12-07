@@ -17,11 +17,10 @@ const (
 )
 
 func (m *Manager) Hibernate(ctx context.Context, id string) (VMStatus, error) {
-	e, err := m.entry(id)
+	e, err := m.lockEntry(id)
 	if err != nil {
 		return VMStatus{}, err
 	}
-	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err := m.hibernate(ctx, e); err != nil {
 		return VMStatus{}, err

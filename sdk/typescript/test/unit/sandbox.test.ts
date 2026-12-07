@@ -101,6 +101,15 @@ beforeEach(async () => {
 			res.writeHead(204).end();
 			return;
 		}
+		if (path === '/v1/vms/vm-0123abcd/egress' && req.method === 'PUT') {
+			res.writeHead(204).end();
+			return;
+		}
+		if (path === '/v1/vms/vm-0123abcd/egress/logs') {
+			return json(200, [
+				{ time: '2026-12-07T00:00:00Z', protocol: 'https', host: 'api.github.com', decision: 'allow', credential: 'github' },
+			]);
+		}
 		if (path === '/v1/vms/vm-0123abcd' && req.method === 'PATCH') return json(200, { ...vm, ...JSON.parse(body) });
 		if (path === '/v1/vms/vm-0123abcd') {
 			res.writeHead(204).end();
@@ -133,6 +142,30 @@ describe('Sandbox', () => {
 		expect(sb.id).toBe('vm-0123abcd');
 		expect(requests[0]?.url).toBe('/v1/snapshots/snap-0000000a/restore?wait=ready&timeout=120000ms');
 		expect(JSON.parse(requests[0]?.body ?? '')).toEqual({ idle_timeout: 0, name: 'fork' });
+	});
+
+	it('egressポリシーを指定して作成, 復元', async () => {
+		const egress = {
+			rules: [{ host: 'api.github.com', methods: ['GET'], credential: 'github' }, { host: 'registry.npmjs.org' }],
+			credentials: { github: { header: 'Authorization', value: 'Bearer t' } },
+		};
+		await Sandbox.create({ client: client(), egress });
+		await Sandbox.restore('snap-0000000a', { client: client(), egress });
+		expect(JSON.parse(requests[0]!.body)).toEqual({ egress });
+		expect(JSON.parse(requests[1]!.body)).toEqual({ egress });
+	});
+
+	it('egressポリシーの差し替えと監査ログの取得', async () => {
+		const sb = await Sandbox.create({ client: client() });
+		await sb.updateEgress({ rules: [{ host: '*' }] });
+		await sb.updateEgress(null);
+		const logs = await sb.egressLogs({ limit: 10 });
+		expect(logs[0]?.credential).toBe('github');
+		expect(requests.slice(1).map(r => `${r.method} ${r.url} ${r.body}`)).toEqual([
+			'PUT /v1/vms/vm-0123abcd/egress {"rules":[{"host":"*"}]}',
+			'PUT /v1/vms/vm-0123abcd/egress null',
+			'GET /v1/vms/vm-0123abcd/egress/logs?limit=10 ',
+		]);
 	});
 
 	it('名前を変更してinfoを更新', async () => {

@@ -2,6 +2,7 @@
 package nodeapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/chan-mai/sandbox/orchestrator/internal/egress"
 	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
 )
 
@@ -23,12 +25,13 @@ const (
 
 type Server struct {
 	m       *sandbox.Manager
+	egress  *egress.Controller
 	log     *slog.Logger
 	version string
 }
 
-func New(m *sandbox.Manager, log *slog.Logger, version string) *Server {
-	return &Server{m: m, log: log, version: version}
+func New(m *sandbox.Manager, eg *egress.Controller, log *slog.Logger, version string) *Server {
+	return &Server{m: m, egress: eg, log: log, version: version}
 }
 
 type nodeInfo struct {
@@ -110,6 +113,10 @@ func (s *Server) Handler() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /v1/snapshots/{id}/restore", s.restoreSnapshot)
+	mux.HandleFunc("PUT /v1/vms/{id}/egress", s.putEgress)
+	mux.HandleFunc("GET /v1/vms/{id}/egress/logs", s.egressLogs)
+	mux.HandleFunc("GET /v1/egress/csr", s.egressCSR)
+	mux.HandleFunc("PUT /v1/egress/ca", s.putEgressCA)
 	mux.HandleFunc("POST /v1/owners/rename", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			From string `json:"from"`
@@ -134,12 +141,13 @@ func (s *Server) Handler() http.Handler {
 }
 
 type createRequest struct {
-	VCPUs       *int   `json:"vcpus"`
-	MemoryMiB   *int   `json:"memory_mib"`
-	IdleTimeout *int   `json:"idle_timeout"`
-	Name        string `json:"name"`
-	Owner       string `json:"owner"`
-	ID          string `json:"id"`
+	VCPUs       *int            `json:"vcpus"`
+	MemoryMiB   *int            `json:"memory_mib"`
+	IdleTimeout *int            `json:"idle_timeout"`
+	Name        string          `json:"name"`
+	Owner       string          `json:"owner"`
+	ID          string          `json:"id"`
+	Egress      json.RawMessage `json:"egress"`
 }
 
 // 片方のみ指定時は残りに既定値
@@ -148,7 +156,12 @@ func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request) (sandbox.C
 	if !decodeBody(w, r, &req) {
 		return sandbox.CreateOptions{}, false
 	}
-	o := sandbox.CreateOptions{IdleTimeout: req.IdleTimeout, Name: req.Name, Owner: req.Owner, ID: req.ID}
+	pol, err := parseEgress(req.Egress)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errorBody(err.Error()))
+		return sandbox.CreateOptions{}, false
+	}
+	o := sandbox.CreateOptions{IdleTimeout: req.IdleTimeout, Name: req.Name, Owner: req.Owner, ID: req.ID, Egress: pol}
 	if req.VCPUs != nil || req.MemoryMiB != nil {
 		shape := s.m.DefaultShape()
 		if req.VCPUs != nil {
@@ -186,6 +199,75 @@ func (s *Server) restoreSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.respondVM(w, r, st, http.StatusCreated)
+}
+
+// 空, nullで全通信拒否
+func parseEgress(raw json.RawMessage) (*egress.Policy, error) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || bytes.Equal(t, []byte("null")) {
+		return nil, nil
+	}
+	return egress.ParsePolicy(t)
+}
+
+func (s *Server) putEgress(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errorBody("invalid request body: "+err.Error()))
+		return
+	}
+	pol, err := parseEgress(raw)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errorBody(err.Error()))
+		return
+	}
+	if err := s.m.SetEgress(r.PathValue("id"), pol); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) egressLogs(w http.ResponseWriter, r *http.Request) {
+	limit := 100
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > egress.MaxLogLimit {
+			writeJSON(w, http.StatusBadRequest, errorBody("limit must be 1-"+strconv.Itoa(egress.MaxLogLimit)))
+			return
+		}
+		limit = n
+	}
+	logs, err := s.m.EgressLogs(r.PathValue("id"), limit)
+	s.respond(w, http.StatusOK, logs, err)
+}
+
+func (s *Server) egressCSR(w http.ResponseWriter, r *http.Request) {
+	if s.egress == nil {
+		writeJSON(w, http.StatusNotFound, errorBody("egress control is disabled"))
+		return
+	}
+	csr, err := s.egress.CSR()
+	s.respond(w, http.StatusOK, map[string]string{"csr": string(csr)}, err)
+}
+
+func (s *Server) putEgressCA(w http.ResponseWriter, r *http.Request) {
+	if s.egress == nil {
+		writeJSON(w, http.StatusNotFound, errorBody("egress control is disabled"))
+		return
+	}
+	var req struct {
+		Cert string `json:"cert"`
+		Root string `json:"root"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if err := s.egress.SetCA([]byte(req.Cert), []byte(req.Root)); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) respondVM(w http.ResponseWriter, r *http.Request, st sandbox.VMStatus, code int) {
@@ -308,7 +390,7 @@ func (s *Server) writeError(w http.ResponseWriter, err error) {
 		code = http.StatusNotFound
 	case errors.Is(err, sandbox.ErrConflict):
 		code = http.StatusConflict
-	case errors.Is(err, sandbox.ErrInvalid):
+	case errors.Is(err, sandbox.ErrInvalid), errors.Is(err, egress.ErrInvalid):
 		code = http.StatusBadRequest
 	case errors.Is(err, sandbox.ErrNoCapacity):
 		code = http.StatusServiceUnavailable

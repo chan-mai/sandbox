@@ -59,9 +59,11 @@ func (n *node) current() *tunnel {
 }
 
 type Cluster struct {
-	ca  *pki.CA
-	st  *store
-	log *slog.Logger
+	ca       *pki.CA
+	egressCA *pki.CA
+	st       *store
+	egress   *egressStore
+	log      *slog.Logger
 	// 参加コマンドに表示する接続先
 	advertise string
 
@@ -71,12 +73,27 @@ type Cluster struct {
 	snaps map[string]indexEntry
 }
 
-func Open(ca *pki.CA, storePath, advertise string, log *slog.Logger) (*Cluster, error) {
-	st, err := openStore(storePath)
+type Options struct {
+	CA       *pki.CA
+	EgressCA *pki.CA
+	// nodes.json
+	StorePath string
+	// egress.json
+	EgressPath string
+	// 参加コマンドに表示する接続先
+	Advertise string
+}
+
+func Open(o Options, log *slog.Logger) (*Cluster, error) {
+	st, err := openStore(o.StorePath)
 	if err != nil {
 		return nil, err
 	}
-	c := &Cluster{ca: ca, st: st, log: log, advertise: advertise, nodes: map[string]*node{}, vms: map[string]indexEntry{}, snaps: map[string]indexEntry{}}
+	eg, err := openEgressStore(o.EgressPath)
+	if err != nil {
+		return nil, err
+	}
+	c := &Cluster{ca: o.CA, egressCA: o.EgressCA, st: st, egress: eg, log: log, advertise: o.Advertise, nodes: map[string]*node{}, vms: map[string]indexEntry{}, snaps: map[string]indexEntry{}}
 	for _, n := range st.nodes() {
 		c.nodes[n.ID] = &node{Node: n}
 	}
@@ -142,16 +159,23 @@ func (c *Cluster) refreshInfo(ctx context.Context, id string) error {
 }
 
 // ノードのVM, スナップショット一覧で索引を置換
-func (c *Cluster) syncIndex(ctx context.Context, id string) {
+func (c *Cluster) syncIndex(ctx context.Context, id string) bool {
 	var vms []VM
 	var snaps []Snapshot
 	if err := c.call(ctx, id, http.MethodGet, "/v1/vms", nil, &vms); err != nil {
 		c.log.Warn("sync vms failed", "node", id, "err", err)
-		return
+		return false
 	}
 	if err := c.call(ctx, id, http.MethodGet, "/v1/snapshots", nil, &snaps); err != nil {
 		c.log.Warn("sync snapshots failed", "node", id, "err", err)
-		return
+		return false
+	}
+	alive := map[string]bool{}
+	for _, v := range vms {
+		alive[v.ID] = true
+	}
+	if err := c.egress.prune(id, alive); err != nil {
+		c.log.Error("prune egress policies", "node", id, "err", err)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -171,6 +195,7 @@ func (c *Cluster) syncIndex(ctx context.Context, id string) {
 	for _, s := range snaps {
 		c.snaps[s.ID] = indexEntry{node: id, owner: s.Owner}
 	}
+	return true
 }
 
 func (c *Cluster) tunnelOf(id string) (*tunnel, string, error) {
@@ -387,11 +412,16 @@ func (c *Cluster) DeleteVM(ctx context.Context, id string) error {
 		return err
 	}
 	if err := c.call(ctx, nid, http.MethodDelete, "/v1/vms/"+url.PathEscape(id), nil, nil); err != nil {
-		return c.forgetIfGone(c.vms, id, err)
+		err = c.forgetIfGone(c.vms, id, err)
+		if errors.Is(err, apierr.ErrNotFound) {
+			c.forgetEgress(id)
+		}
+		return err
 	}
 	c.mu.Lock()
 	delete(c.vms, id)
 	c.mu.Unlock()
+	c.forgetEgress(id)
 	return nil
 }
 
@@ -463,8 +493,12 @@ func (c *Cluster) CreateVM(ctx context.Context, req CreateRequest, q url.Values)
 	var last error
 	for _, nid := range ids {
 		req.ID = c.newID("vm")
+		if err := c.beginCreate(req.ID, nid, req.Egress); err != nil {
+			return VM{}, err
+		}
 		var v VM
 		err := c.call(ctx, nid, http.MethodPost, withQuery("/v1/vms", q), req, &v)
+		c.endCreate(req.ID, req.Egress, err == nil)
 		if err == nil {
 			c.setVM(&v, nid)
 			go c.refreshInfo(context.WithoutCancel(ctx), nid)
@@ -501,8 +535,13 @@ func (c *Cluster) Restore(ctx context.Context, snapID string, req CreateRequest,
 		return VM{}, err
 	}
 	req.ID = c.newID("vm")
+	if err := c.beginCreate(req.ID, nid, req.Egress); err != nil {
+		return VM{}, err
+	}
 	var v VM
-	if err := c.call(ctx, nid, http.MethodPost, withQuery("/v1/snapshots/"+url.PathEscape(snapID)+"/restore", q), req, &v); err != nil {
+	err = c.call(ctx, nid, http.MethodPost, withQuery("/v1/snapshots/"+url.PathEscape(snapID)+"/restore", q), req, &v)
+	c.endCreate(req.ID, req.Egress, err == nil)
+	if err != nil {
 		return VM{}, c.forgetIfGone(c.snaps, snapID, err)
 	}
 	c.setVM(&v, nid)

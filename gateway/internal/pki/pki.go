@@ -26,6 +26,8 @@ const (
 	CertTTL           = 7 * 24 * time.Hour
 	caTTL             = 10 * 365 * 24 * time.Hour
 	serverRenewBefore = 2 * 24 * time.Hour
+	// トンネル用証明書の期限より長く設定
+	IntermediateTTL = 30 * 24 * time.Hour
 )
 
 type CA struct {
@@ -39,10 +41,18 @@ type CA struct {
 
 // 不在時は生成
 func LoadCA(dir string) (*CA, error) {
-	certPath, keyPath := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca-key.pem")
+	return loadCA(filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca-key.pem"), "sandbox gateway ca", 0)
+}
+
+// ノードの中間CAの発行元, トンネル用CAとは別の信頼ルート
+func LoadEgressCA(dir string) (*CA, error) {
+	return loadCA(filepath.Join(dir, "egress-ca.pem"), filepath.Join(dir, "egress-ca-key.pem"), "sandbox egress ca", 1)
+}
+
+func loadCA(certPath, keyPath, cn string, maxPathLen int) (*CA, error) {
 	certPEM, err := os.ReadFile(certPath)
 	if errors.Is(err, os.ErrNotExist) {
-		if err := createCA(certPath, keyPath); err != nil {
+		if err := createCA(certPath, keyPath, cn, maxPathLen); err != nil {
 			return nil, err
 		}
 		certPEM, err = os.ReadFile(certPath)
@@ -67,7 +77,7 @@ func LoadCA(dir string) (*CA, error) {
 	return &CA{Cert: cert, key: key, Pool: pool}, nil
 }
 
-func createCA(certPath, keyPath string) error {
+func createCA(certPath, keyPath, cn string, maxPathLen int) error {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return err
@@ -75,12 +85,13 @@ func createCA(certPath, keyPath string) error {
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial(),
-		Subject:               pkix.Name{CommonName: "sandbox gateway ca"},
+		Subject:               pkix.Name{CommonName: cn},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(caTTL),
 		IsCA:                  true,
 		BasicConstraintsValid: true,
-		MaxPathLenZero:        true,
+		MaxPathLen:            maxPathLen,
+		MaxPathLenZero:        maxPathLen == 0,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
@@ -198,6 +209,36 @@ func (c *CA) SignNode(csrPEM []byte, nodeID string, now time.Time) ([]byte, erro
 		NotAfter:     now.Add(CertTTL),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.Cert, csr.PublicKey, c.key)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
+}
+
+// egressプロキシのサーバ証明書の発行用, ノードの接続ごとに再発行
+func (c *CA) SignIntermediate(csrPEM []byte, nodeID string, now time.Time) ([]byte, error) {
+	b, _ := pem.Decode(csrPEM)
+	if b == nil || b.Type != "CERTIFICATE REQUEST" {
+		return nil, errors.New("no PEM certificate request")
+	}
+	csr, err := x509.ParseCertificateRequest(b.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	if err := csr.CheckSignature(); err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial(),
+		Subject:               pkix.Name{CommonName: "sandbox egress " + nodeID},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(IntermediateTTL),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		MaxPathLenZero:        true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.Cert, csr.PublicKey, c.key)
 	if err != nil {

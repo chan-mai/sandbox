@@ -122,7 +122,17 @@ func run(log *slog.Logger, cfg config) error {
 	if err != nil {
 		return err
 	}
-	c, err := cluster.Open(ca, filepath.Join(cfg.stateDir, "nodes.json"), advertise, log)
+	egressCA, err := pki.LoadEgressCA(cfg.stateDir)
+	if err != nil {
+		return err
+	}
+	c, err := cluster.Open(cluster.Options{
+		CA:         ca,
+		EgressCA:   egressCA,
+		StorePath:  filepath.Join(cfg.stateDir, "nodes.json"),
+		EgressPath: filepath.Join(cfg.stateDir, "egress.json"),
+		Advertise:  advertise,
+	}, log)
 	if err != nil {
 		return err
 	}

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,6 +37,8 @@ type Backend interface {
 	Restore(ctx context.Context, snapID string, req cluster.CreateRequest, q url.Values) (cluster.VM, error)
 	VMAction(ctx context.Context, id, action string, q url.Values) (cluster.VM, error)
 	RenameVM(ctx context.Context, id, name string) (cluster.VM, error)
+	UpdateEgress(ctx context.Context, id string, policy json.RawMessage) error
+	EgressLogs(ctx context.Context, id string, limit int) ([]json.RawMessage, error)
 	DeleteVM(ctx context.Context, id string) error
 	CreateSnapshot(ctx context.Context, vmID string) (cluster.Snapshot, error)
 	ListSnapshots(ctx context.Context) []cluster.Snapshot
@@ -149,6 +152,8 @@ func (s *Server) resourceRoutes(mux *http.ServeMux, prefix string, wrap func(htt
 	mux.Handle("POST "+prefix+"/vms/{id}/access", wrap(s.createAccess(admin)))
 	mux.Handle("POST "+prefix+"/vms/{id}/ports/{port}/access", wrap(s.createPortAccess(admin)))
 	mux.Handle("POST "+prefix+"/vms/{id}/snapshots", wrap(s.createSnapshot(admin)))
+	mux.Handle("PUT "+prefix+"/vms/{id}/egress", wrap(s.updateEgress(admin)))
+	mux.Handle("GET "+prefix+"/vms/{id}/egress/logs", wrap(s.egressLogs(admin)))
 	mux.Handle("GET "+prefix+"/snapshots", wrap(s.listSnapshots(admin)))
 	mux.Handle("GET "+prefix+"/snapshots/{id}", wrap(s.getSnapshot(admin)))
 	mux.Handle("DELETE "+prefix+"/snapshots/{id}", wrap(s.deleteSnapshot(admin)))
@@ -190,6 +195,8 @@ type createRequest struct {
 	MemoryMiB   *int   `json:"memory_mib"`
 	IdleTimeout *int   `json:"idle_timeout"`
 	Name        string `json:"name"`
+	// 検証はorchestrator, 省略時は全通信拒否
+	Egress json.RawMessage `json:"egress"`
 }
 
 func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request) (cluster.CreateRequest, bool) {
@@ -204,7 +211,7 @@ func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request) (cluster.C
 		s.writeError(w, err)
 		return cluster.CreateRequest{}, false
 	}
-	return cluster.CreateRequest{VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, IdleTimeout: req.IdleTimeout, Name: req.Name, Owner: principalOf(r).User}, true
+	return cluster.CreateRequest{VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, IdleTimeout: req.IdleTimeout, Name: req.Name, Owner: principalOf(r).User, Egress: req.Egress}, true
 }
 
 func waitQuery(r *http.Request) url.Values {
@@ -341,6 +348,51 @@ func (s *Server) vmAction(admin bool, action string) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, vm)
+	}
+}
+
+// nullで全通信拒否
+func (s *Server) updateEgress(admin bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil || !json.Valid(body) {
+			writeJSON(w, http.StatusBadRequest, errorBody("request body must be an egress policy or null"))
+			return
+		}
+		if _, ok := s.lookupVM(w, r, admin, false); !ok {
+			return
+		}
+		if err := s.b.UpdateEgress(r.Context(), r.PathValue("id"), body); err != nil {
+			s.writeError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *Server) egressLogs(admin bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		limit := 0
+		if v := r.URL.Query().Get("limit"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				writeJSON(w, http.StatusBadRequest, errorBody("limit must be a positive integer"))
+				return
+			}
+			limit = n
+		}
+		if _, ok := s.lookupVM(w, r, admin, false); !ok {
+			return
+		}
+		logs, err := s.b.EgressLogs(r.Context(), r.PathValue("id"), limit)
+		if err != nil {
+			s.writeError(w, err)
+			return
+		}
+		if logs == nil {
+			logs = []json.RawMessage{}
+		}
+		writeJSON(w, http.StatusOK, logs)
 	}
 }
 

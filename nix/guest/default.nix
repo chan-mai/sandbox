@@ -10,6 +10,7 @@
     ./fhs.nix
     ./clock.nix
     ./agent.nix
+    ./egress.nix
   ];
 
   options.sandbox.desktopUser = lib.mkOption {

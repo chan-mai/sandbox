@@ -28,13 +28,14 @@ type baseInfo struct {
 
 func (m *Manager) basesDir() string { return filepath.Join(m.root, "bases") }
 
-// image.json, huge_pages, shape変更時に別キー
+// image.json, huge_pages, shape, egressのルートCA変更時に別キー
 func (m *Manager) baseKey(shape Shape) (string, error) {
 	data, err := json.Marshal(struct {
 		Image     *Image
 		HugePages string
 		Shape     Shape
-	}{m.img, m.opts.HugePages, shape})
+		EgressCA  string `json:",omitempty"`
+	}{m.img, m.opts.HugePages, shape, m.egressRoot()})
 	if err != nil {
 		return "", err
 	}
@@ -77,8 +78,16 @@ func (m *Manager) initBase() error {
 	return nil
 }
 
+func (m *Manager) egressRoot() string {
+	if m.opts.Egress == nil {
+		return ""
+	}
+	return m.opts.Egress.RootFingerprint()
+}
+
+// egress有効時はgatewayからのCA受信後に作成
 func (m *Manager) ensureBase(shape Shape) {
-	if !m.opts.Base {
+	if !m.opts.Base || m.opts.Egress != nil && m.egressRoot() == "" {
 		return
 	}
 	name := shape.String()
@@ -92,14 +101,25 @@ func (m *Manager) ensureBase(shape Shape) {
 	go func() {
 		start := time.Now()
 		dir, err := m.buildBase(context.Background(), shape)
+		stale := false
+		if err == nil {
+			key, kerr := m.baseKey(shape)
+			stale = kerr != nil || filepath.Base(dir) != key
+		}
 		m.baseMu.Lock()
 		delete(m.baseBuilding, name)
-		if err == nil {
+		if err == nil && !stale {
 			m.bases[name] = dir
 		}
 		m.baseMu.Unlock()
 		if err != nil {
 			m.log.Error("build base snapshot", "shape", name, "err", err)
+			return
+		}
+		// 作成中のルートCA変更
+		if stale {
+			os.RemoveAll(dir)
+			m.ensureBase(shape)
 			return
 		}
 		m.log.Info("base snapshot ready", "shape", name, "dir", dir, "elapsed", time.Since(start))
@@ -127,6 +147,15 @@ func (m *Manager) buildBase(ctx context.Context, shape Shape) (string, error) {
 	m.log.Info("building base snapshot", "builder", e.vm.ID)
 	if err := m.waitServices(ctx, e); err != nil {
 		return "", err
+	}
+	if m.opts.Egress != nil {
+		if err := m.installGuestCA(ctx, e); err != nil {
+			return "", fmt.Errorf("install egress ca: %w", err)
+		}
+		// CA導入時のChromium再起動待ち
+		if err := m.waitServices(ctx, e); err != nil {
+			return "", err
+		}
 	}
 	select {
 	case <-ctx.Done():

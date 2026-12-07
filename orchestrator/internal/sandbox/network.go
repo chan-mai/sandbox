@@ -3,10 +3,13 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/chan-mai/sandbox/orchestrator/internal/egress"
 )
 
 const (
@@ -15,7 +18,8 @@ const (
 	hostNftTable   = "sandbox_vms"
 	maxNetIndex    = 1<<14 - 1
 	// 全VM共通, 復帰後ゲストのARPキャッシュ値と一致
-	tapMAC = "02:00:00:00:00:01"
+	tapMAC        = "02:00:00:00:00:01"
+	egressLogFile = "egress.log"
 )
 
 // VMごとの/30, index 0は未割り当て
@@ -55,6 +59,8 @@ table ip %[1]s {
   chain input {
     type filter hook input priority filter; policy accept;
     iifname "%[3]s*" ct state established,related accept
+    iifname "%[3]s*" tcp dport { %[5]d, %[6]d, %[7]d } accept
+    iifname "%[3]s*" udp dport %[7]d accept
     iifname "%[3]s*" drop
   }
   chain forward {
@@ -69,7 +75,7 @@ table ip %[1]s {
     ip saddr %[4]s oifname != "%[3]s*" masquerade
   }
 }
-`, hostNftTable, blockedDestinations, hostVethPrefix, linkNet), "nft", "-f", "-")
+`, hostNftTable, blockedDestinations, hostVethPrefix, linkNet, egress.HTTPPort, egress.HTTPSPort, egress.DNSPort), "nft", "-f", "-")
 }
 
 // 呼び出し側でe.mu取得済み
@@ -77,8 +83,9 @@ func (m *Manager) allocNetIndex(e *vmEntry) error {
 	if e.vm.NetIndex != 0 {
 		return nil
 	}
+	// 管理外の名前空間が保持するアドレス含む
+	used := hostNetIndexes()
 	m.mu.Lock()
-	used := map[int]bool{}
 	for _, o := range m.vms {
 		if o != e {
 			used[o.vm.NetIndex] = true
@@ -101,6 +108,59 @@ func (m *Manager) allocNetIndex(e *vmEntry) error {
 	return writeJSON(filepath.Join(e.dir, vmFile), e.vm)
 }
 
+// ホストのインタフェースに設定済みのindex
+func hostNetIndexes() map[int]bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return map[int]bool{}
+	}
+	return netIndexesOf(addrs)
+}
+
+func netIndexesOf(addrs []net.Addr) map[int]bool {
+	used := map[int]bool{}
+	base := linkNet.Addr().As4()
+	b0 := uint32(base[0])<<24 | uint32(base[1])<<16 | uint32(base[2])<<8 | uint32(base[3])
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(ipn.IP)
+		if !ok || !linkNet.Contains(ip.Unmap()) {
+			continue
+		}
+		b := ip.Unmap().As4()
+		n := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+		used[int((n-b0)/4)] = true
+	}
+	return used
+}
+
+// 削除処理と起動処理の競合等で残った名前空間
+func (m *Manager) pruneNetns() {
+	entries, err := os.ReadDir("/run/netns")
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		id, ok := strings.CutPrefix(ent.Name(), "sbx-")
+		if !ok || !validID("vm", "vm-"+id) {
+			continue
+		}
+		m.mu.Lock()
+		_, known := m.vms["vm-"+id]
+		m.mu.Unlock()
+		if known {
+			continue
+		}
+		m.log.Info("removing leftover network namespace", "netns", ent.Name())
+		if err := run("ip", "netns", "del", ent.Name()); err != nil {
+			m.log.Error("delete network namespace", "netns", ent.Name(), "err", err)
+		}
+	}
+}
+
 // 呼び出し側でe.mu取得済み, ホスト再起動後の再作成含む
 func (m *Manager) setupNetwork(e *vmEntry) error {
 	gen, err := m.genOf(e.vm.Image)
@@ -113,6 +173,11 @@ func (m *Manager) setupNetwork(e *vmEntry) error {
 	}
 	ns := netnsName(e.vm.ID)
 	if _, err := os.Stat("/run/netns/" + ns); err == nil {
+		// 既存の名前空間へ規則を再適用
+		if err := applyNetnsRules(nw, ns, e.vm.NetIndex); err != nil {
+			return fmt.Errorf("update network rules for %s: %w", e.vm.ID, err)
+		}
+		m.registerEgress(e)
 		return nil
 	}
 	if err := m.allocNetIndex(e); err != nil {
@@ -141,25 +206,62 @@ func (m *Manager) setupNetwork(e *vmEntry) error {
 				return err
 			}
 		}
-		// ゲストIPは全VM共通, 名前空間内でveth側アドレスへ変換
-		return runInput(fmt.Sprintf(`table ip sandbox {
-  chain forward {
-    type filter hook forward priority filter; policy drop;
-    iifname "%[1]s" oifname "%[2]s" accept
-    iifname "%[2]s" oifname "%[1]s" ct state established,related accept
-  }
-  chain postrouting {
-    type nat hook postrouting priority srcnat; policy accept;
-    oifname "%[2]s" masquerade
-  }
-}
-`, nw.Tap, nsVeth), "ip", "netns", "exec", ns, "nft", "-f", "-")
+		return applyNetnsRules(nw, ns, e.vm.NetIndex)
 	}()
 	if err != nil {
 		m.teardownNetwork(e)
 		return fmt.Errorf("setup network for %s: %w", e.vm.ID, err)
 	}
+	m.registerEgress(e)
 	return nil
+}
+
+// HTTP, HTTPS, DNSはegressプロキシへ転送
+func applyNetnsRules(nw *ImageNetwork, ns string, index int) error {
+	tapHost, err := netip.ParsePrefix(nw.HostAddress)
+	if err != nil {
+		return fmt.Errorf("invalid tap host address %q: %w", nw.HostAddress, err)
+	}
+	host, _ := linkAddrs(index)
+	return runInput(fmt.Sprintf(`table ip %[1]s
+delete table ip %[1]s
+table ip %[1]s {
+  set %[2]s {
+    type ipv4_addr . inet_service
+    flags timeout
+  }
+  chain prerouting {
+    type nat hook prerouting priority dstnat; policy accept;
+    iifname "%[3]s" tcp dport 80 dnat to %[5]s:%[7]d
+    iifname "%[3]s" tcp dport 443 dnat to %[5]s:%[8]d
+    iifname "%[3]s" ip daddr %[6]s udp dport 53 dnat to %[5]s:%[9]d
+    iifname "%[3]s" ip daddr %[6]s tcp dport 53 dnat to %[5]s:%[9]d
+  }
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+    ct state established,related accept
+    iifname "%[3]s" oifname "%[4]s" ct status dnat accept
+    iifname "%[3]s" oifname "%[4]s" ip daddr . tcp dport @%[2]s accept
+    iifname "%[3]s" meta l4proto tcp reject with tcp reset
+    iifname "%[3]s" reject with icmp type admin-prohibited
+  }
+  chain postrouting {
+    type nat hook postrouting priority srcnat; policy accept;
+    oifname "%[4]s" masquerade
+  }
+}
+`, egress.NetnsTable, egress.TCPAllowSet, nw.Tap, nsVeth, host, tapHost.Addr(), egress.HTTPPort, egress.HTTPSPort, egress.DNSPort), "ip", "netns", "exec", ns, "nft", "-f", "-")
+}
+
+func (m *Manager) egressNetwork(e *vmEntry) egress.VMNetwork {
+	host, peer := linkAddrs(e.vm.NetIndex)
+	return egress.VMNetwork{HostAddr: host, PeerAddr: peer, Netns: netnsName(e.vm.ID), LogFile: filepath.Join(e.dir, egressLogFile)}
+}
+
+func (m *Manager) registerEgress(e *vmEntry) {
+	if m.opts.Egress != nil && e.vm.NetIndex != 0 {
+		m.opts.Egress.RegisterVM(e.vm.ID, m.egressNetwork(e))
+	}
 }
 
 // 名前空間削除でTAP, veth両端を同時削除, 世代不明のVMを含む

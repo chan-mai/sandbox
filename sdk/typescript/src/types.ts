@@ -43,6 +43,46 @@ export type SnapshotInfo = {
 	image: ImageInfo;
 };
 
+export type EgressRule = {
+	// 完全一致, *.で始まるサブドメイン, *で全ホスト
+	host: string;
+	methods?: string[];
+	// *は1セグメント, **は0個以上のセグメント
+	path?: string;
+	graphql?: {
+		operations?: ('query' | 'mutation' | 'subscription')[];
+		names?: string[];
+	};
+	// credentialsのキー, HTTPSのみ付与
+	credential?: string;
+	// 53, 80, 443番以外のTCP接続先, 他の条件と併用不可
+	ports?: number[];
+};
+
+export type EgressCredential = {
+	header: string;
+	value: string;
+};
+
+// 一致する規則のない通信は拒否
+export type EgressPolicy = {
+	rules: EgressRule[];
+	credentials?: Record<string, EgressCredential>;
+};
+
+export type EgressLogEntry = {
+	time: string;
+	protocol: 'http' | 'https' | 'tls' | 'dns';
+	host: string;
+	method?: string;
+	path?: string;
+	decision: 'allow' | 'deny';
+	// 付与したクレデンシャルの名前
+	credential?: string;
+	status?: number;
+	reason?: string;
+};
+
 export type CreateOptions = {
 	// -shapesで許可した組み合わせのみ
 	cpu?: number;
@@ -54,12 +94,16 @@ export type CreateOptions = {
 	name?: string;
 	// 起動完了待ち上限, ミリ秒
 	readyTimeout?: number;
+	// 省略時は全通信拒否
+	egress?: EgressPolicy;
 };
 
 export type RestoreOptions = {
 	idleTimeout?: number;
 	name?: string;
 	readyTimeout?: number;
+	// スナップショットに未保存, 省略時は全通信拒否
+	egress?: EgressPolicy;
 };
 
 export type ExecOptions = {

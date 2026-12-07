@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/chan-mai/sandbox/orchestrator/internal/egress"
 	"strconv"
 	"strings"
 	"time"
@@ -91,6 +92,8 @@ type CreateOptions struct {
 	Owner string
 	// 空で生成, gatewayの全ノード内一意ID
 	ID string
+	// nilで全通信拒否
+	Egress *egress.Policy
 }
 
 const maxIdleTimeout = 7 * 24 * time.Hour

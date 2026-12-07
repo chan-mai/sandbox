@@ -754,3 +754,56 @@ func TestRename(t *testing.T) {
 		t.Errorf("clear name: %q %v", st.Name, err)
 	}
 }
+
+func TestNetIndexesOf(t *testing.T) {
+	var addrs []net.Addr
+	for _, c := range []string{"10.200.0.5/30", "10.200.0.10/30", "10.200.4.1/30", "192.168.1.2/24", "10.201.0.1/30"} {
+		ip, ipn, err := net.ParseCIDR(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ipn.IP = ip
+		addrs = append(addrs, ipn)
+	}
+	got := netIndexesOf(addrs)
+	want := map[int]bool{1: true, 2: true, 256: true}
+	if len(got) != len(want) {
+		t.Fatalf("netIndexesOf = %v, want %v", got, want)
+	}
+	for i := range want {
+		if !got[i] {
+			t.Errorf("netIndexesOf = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestDeletedEntryRejectsWaitingOperations(t *testing.T) {
+	m := newGenManager(t)
+	dir := filepath.Join(m.root, "vm0")
+	os.MkdirAll(dir, 0o755)
+	e := &vmEntry{vm: VM{ID: "vm-00000000", Name: "old"}, dir: dir}
+	m.vms[e.vm.ID] = e
+	ctx := context.Background()
+	e.mu.Lock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Start(ctx, e.vm.ID)
+		done <- err
+	}()
+	// Start取得済み, ロック待機
+	time.Sleep(50 * time.Millisecond)
+	e.deleted = true
+	e.mu.Unlock()
+	if err := <-done; !errors.Is(err, ErrNotFound) {
+		t.Errorf("start after delete: %v", err)
+	}
+	if _, err := m.Rename(ctx, e.vm.ID, "new"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("rename after delete: %v", err)
+	}
+	if _, err := m.Get(ctx, e.vm.ID, false); !errors.Is(err, ErrNotFound) {
+		t.Errorf("get after delete: %v", err)
+	}
+	if e.vm.Name != "old" {
+		t.Errorf("name = %q", e.vm.Name)
+	}
+}

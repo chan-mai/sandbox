@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -20,6 +21,7 @@ type fakeBackend struct {
 	created []cluster.CreateRequest
 	renamed [][2]string
 	nodes   []cluster.NodeView
+	egress  map[string]string
 }
 
 func newFakeBackend() *fakeBackend {
@@ -64,6 +66,18 @@ func (f *fakeBackend) RenameVM(_ context.Context, id, name string) (cluster.VM, 
 	v.Name = name
 	f.vms[id] = v
 	return v, nil
+}
+
+func (f *fakeBackend) UpdateEgress(_ context.Context, id string, policy json.RawMessage) error {
+	if f.egress == nil {
+		f.egress = map[string]string{}
+	}
+	f.egress[id] = string(policy)
+	return nil
+}
+
+func (f *fakeBackend) EgressLogs(context.Context, string, int) ([]json.RawMessage, error) {
+	return []json.RawMessage{json.RawMessage(`{"decision":"deny"}`)}, nil
 }
 
 func (f *fakeBackend) DeleteVM(_ context.Context, id string) error {
@@ -163,6 +177,27 @@ func TestVMOwnership(t *testing.T) {
 	}
 	if code, _ := call("POST", "/v1/vms", bobKey, `{"owner":"alice"}`); code != 400 {
 		t.Errorf("create with owner field: %d", code)
+	}
+	if code, _ := call("POST", "/v1/vms", bobKey, `{"egress":{"rules":[{"host":"*"}]}}`); code != 201 || string(fb.created[len(fb.created)-1].Egress) != `{"rules":[{"host":"*"}]}` {
+		t.Errorf("create with egress: %d %+v", code, fb.created)
+	}
+	if code, _ := call("PUT", "/v1/vms/vm-00000001/egress", bobKey, `{"rules":[]}`); code != 404 || fb.egress["vm-00000001"] != "" {
+		t.Errorf("bob update alice egress: %d", code)
+	}
+	if code, _ := call("PUT", "/v1/vms/vm-00000002/egress", bobKey, `{"rules":`); code != 400 {
+		t.Errorf("invalid egress body: %d", code)
+	}
+	if code, _ := call("PUT", "/v1/vms/vm-00000002/egress", bobKey, `{"rules":[]}`); code != 204 || fb.egress["vm-00000002"] != `{"rules":[]}` {
+		t.Errorf("update egress: %d %v", code, fb.egress)
+	}
+	if code, _ := call("PUT", "/v1/admin/vms/vm-00000001/egress", alice, `null`); code != 204 || fb.egress["vm-00000001"] != "null" {
+		t.Errorf("admin update egress: %d %v", code, fb.egress)
+	}
+	if code, body := call("GET", "/v1/vms/vm-00000002/egress/logs?limit=10", bobKey, ""); code != 200 || !strings.Contains(body, "deny") {
+		t.Errorf("egress logs: %d %s", code, body)
+	}
+	if code, _ := call("GET", "/v1/vms/vm-00000001/egress/logs", bobKey, ""); code != 404 {
+		t.Errorf("bob alice egress logs: %d", code)
 	}
 	if code, _ := call("POST", "/v1/admin/nodes", bobKey, `{"name":"n3"}`); code != 403 {
 		t.Errorf("non-admin add node: %d", code)

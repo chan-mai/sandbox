@@ -2,7 +2,7 @@ import { attachSandbox, clientOf } from './sandbox.js';
 
 import type { Client } from './client.js';
 import type { Sandbox, SandboxOptions } from './sandbox.js';
-import type { APIKeyInfo, NodeInfo, PasskeyInfo, SandboxInfo, SnapshotInfo, UserInfo } from './types.js';
+import type { APIKeyInfo, EgressLogEntry, EgressPolicy, NodeInfo, PasskeyInfo, SandboxInfo, SnapshotInfo, UserInfo } from './types.js';
 
 const adminBase = '/v1/admin';
 
@@ -55,6 +55,19 @@ export class AdminVMs {
 	async get(id: string): Promise<Sandbox> {
 		const info = await this.#client.api<SandboxInfo>('GET', `${adminBase}/vms/${seg(id)}`);
 		return attachSandbox(this.#client, info, adminBase);
+	}
+
+	async updateEgress(id: string, policy: EgressPolicy | null): Promise<void> {
+		await this.#client.api<void>('PUT', `${adminBase}/vms/${seg(id)}/egress`, policy);
+	}
+
+	async egressLogs(id: string, opts: { limit?: number } = {}): Promise<EgressLogEntry[]> {
+		return this.#client.api<EgressLogEntry[]>(
+			'GET',
+			`${adminBase}/vms/${seg(id)}/egress/logs`,
+			undefined,
+			opts.limit === undefined ? undefined : { limit: String(opts.limit) },
+		);
 	}
 }
 

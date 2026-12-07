@@ -6,6 +6,8 @@ import type { PtyOptions } from './pty.js';
 import type {
 	ClickOptions,
 	CreateOptions,
+	EgressLogEntry,
+	EgressPolicy,
 	ExecOptions,
 	ExecResult,
 	FileEntry,
@@ -86,20 +88,22 @@ export class Sandbox {
 
 	static async create(opts: CreateOptions & SandboxOptions = {}): Promise<Sandbox> {
 		const client = clientOf(opts);
-		const body: Record<string, number | string> = {};
+		const body: Record<string, unknown> = {};
 		if (opts.cpu !== undefined) body.vcpus = opts.cpu;
 		if (opts.memory !== undefined) body.memory_mib = opts.memory;
 		if (opts.idleTimeout !== undefined) body.idle_timeout = opts.idleTimeout;
 		if (opts.name !== undefined) body.name = opts.name;
+		if (opts.egress !== undefined) body.egress = opts.egress;
 		const info = await client.api<SandboxInfo>('POST', '/v1/vms', body, readyQuery(opts.readyTimeout));
 		return new Sandbox(client, info);
 	}
 
 	static async restore(snapshotId: string, opts: RestoreOptions & SandboxOptions = {}): Promise<Sandbox> {
 		const client = clientOf(opts);
-		const body: Record<string, number | string> = {};
+		const body: Record<string, unknown> = {};
 		if (opts.idleTimeout !== undefined) body.idle_timeout = opts.idleTimeout;
 		if (opts.name !== undefined) body.name = opts.name;
+		if (opts.egress !== undefined) body.egress = opts.egress;
 		const info = await client.api<SandboxInfo>(
 			'POST',
 			`/v1/snapshots/${encodeURIComponent(snapshotId)}/restore`,
@@ -181,6 +185,21 @@ export class Sandbox {
 	async rename(name: string): Promise<SandboxInfo> {
 		this.info = await this.client.api<SandboxInfo>('PATCH', this.path(), { name });
 		return this.info;
+	}
+
+	// 全体を置換, nullで全通信拒否
+	async updateEgress(policy: EgressPolicy | null): Promise<void> {
+		await this.client.api<void>('PUT', this.path('/egress'), policy);
+	}
+
+	// 古い順, limitは1から1000, 省略時100
+	async egressLogs(opts: { limit?: number } = {}): Promise<EgressLogEntry[]> {
+		return this.client.api<EgressLogEntry[]>(
+			'GET',
+			this.path('/egress/logs'),
+			undefined,
+			opts.limit === undefined ? undefined : { limit: String(opts.limit) },
+		);
 	}
 
 	async snapshot(): Promise<SnapshotInfo> {

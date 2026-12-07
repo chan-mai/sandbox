@@ -79,10 +79,11 @@ type NodeView struct {
 
 // VM作成, 復元の要求本文
 type CreateRequest struct {
-	VCPUs       *int   `json:"vcpus,omitempty"`
-	MemoryMiB   *int   `json:"memory_mib,omitempty"`
-	IdleTimeout *int   `json:"idle_timeout,omitempty"`
-	Name        string `json:"name,omitempty"`
-	Owner       string `json:"owner,omitempty"`
-	ID          string `json:"id,omitempty"`
+	VCPUs       *int            `json:"vcpus,omitempty"`
+	MemoryMiB   *int            `json:"memory_mib,omitempty"`
+	IdleTimeout *int            `json:"idle_timeout,omitempty"`
+	Name        string          `json:"name,omitempty"`
+	Owner       string          `json:"owner,omitempty"`
+	ID          string          `json:"id,omitempty"`
+	Egress      json.RawMessage `json:"egress,omitempty"`
 }

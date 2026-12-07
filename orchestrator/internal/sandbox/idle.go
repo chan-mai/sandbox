@@ -217,7 +217,7 @@ func (m *Manager) hibernateIfIdle(ctx context.Context, e *vmEntry) {
 	timeout := m.idleTimeoutOf(e.vm)
 	busy := timeout <= 0 || a.conns > 0 || time.Since(idleSince) < timeout
 	m.actMu.Unlock()
-	if busy || m.state(ctx, e) != StateRunning {
+	if busy || e.deleted || m.state(ctx, e) != StateRunning {
 		return
 	}
 	m.log.Info("auto hibernating idle vm", "vm", e.vm.ID, "idle_since", idleSince)

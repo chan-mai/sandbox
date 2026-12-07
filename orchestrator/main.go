@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/chan-mai/sandbox/orchestrator/internal/egress"
 	"github.com/chan-mai/sandbox/orchestrator/internal/node"
 	"github.com/chan-mai/sandbox/orchestrator/internal/nodeapi"
 	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
@@ -35,6 +36,13 @@ func main() {
 	if rest, ok := subcommand(os.Args[1:], "join"); ok {
 		if err := runJoin(rest); err != nil {
 			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == egress.ProxyCommand {
+		if err := runEgressProxy(log, os.Args[2:]); err != nil {
+			log.Error("egress proxy failed", "err", err)
 			os.Exit(1)
 		}
 		return
@@ -94,6 +102,21 @@ func runUffdHandler(log *slog.Logger, args []string) error {
 	return uffd.Serve(context.Background(), ln, mem, log, uffd.Options{AcceptTimeout: time.Minute})
 }
 
+// orchestratorから起動, 終了後も継続
+func runEgressProxy(log *slog.Logger, args []string) error {
+	fs := flag.NewFlagSet(egress.ProxyCommand, flag.ExitOnError)
+	control := fs.String("control", "", "unix socket for the control API")
+	dns := fs.String("dns-upstream", "", "upstream DNS server host:port, defaults to the first nameserver in /etc/resolv.conf")
+	ver := fs.String("version", version, "identity reported to the orchestrator")
+	fs.Parse(args)
+	if *control == "" {
+		return errors.New("-control is required")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return egress.RunProxy(ctx, log, *control, *dns, *ver)
+}
+
 // ラッパー付与の先頭フラグを除外して判定
 func subcommand(args []string, name string) ([]string, bool) {
 	for i, a := range args {
@@ -123,12 +146,25 @@ func run(log *slog.Logger, image, stateDir string, opts sandbox.Options) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	log.Info("starting", "version", version, "image", image, "node", id.NodeID, "gateway", id.Gateway)
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	// 実行ファイル変更時はプロキシを再起動
+	eg, err := egress.NewController(exe, filepath.Join(stateDir, "egress"), version+"@"+exe, log)
+	if err != nil {
+		return err
+	}
+	opts.Egress = eg
 	m, err := sandbox.NewManager(ctx, image, stateDir, log, opts)
 	if err != nil {
 		return err
 	}
+	if err := eg.Start(ctx); err != nil {
+		return err
+	}
 	// VMは停止せずトンネルのみ終了
-	return id.Run(ctx, nodeapi.New(m, log, version).Handler())
+	return id.Run(ctx, nodeapi.New(m, eg, log, version).Handler())
 }
 
 func lockStateDir(dir string) (func(), error) {

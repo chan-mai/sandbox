@@ -14,6 +14,7 @@ TypeScript SDK, HTTP API, WebUIからVMの作成, コマンド実行, Chromium�
 - コマンド実行とファイル操作: シェルコマンドの実行, PTYセッション, ファイルの読み書きと一覧取得を行えます。
 - ブラウザとデスクトップ: CDP(Playwright対応)によるChromiumの操作, SelkiesによるXfceデスクトップの配信, GUI操作, MP4録画, fcitx5とMozcによる日本語入力を利用できます。
 - ポートプレビュー: ゲスト内の任意のポートをHTTPで外部公開できます。
+- egress制御: 既定で外向き通信を遮断し, ポリシーで許可した宛先への通信に限定してホスト側からクレデンシャルのヘッダを付与します。
 - FHS互換: nix-ldと標準パスの配置によって汎用Linuxバイナリを実行できます。
 - 隔離: Jailer, cgroup v2, ネットワーク名前空間でVMごとに隔離します。
 
@@ -31,7 +32,7 @@ Playwrightから接続する場合は、`playwright-core`(1.50以上, optional�
 ```ts
 import { Sandbox } from '@chan-mai/sandbox';
 
-const sandbox = await Sandbox.create({ cpu: 2, memory: 4096 });
+const sandbox = await Sandbox.create({ cpu: 2, memory: 4096, egress: { rules: [{ host: 'example.com' }] } });
 try {
 	const result = await sandbox.exec('uname -a');
 	console.log(result.stdout);
@@ -50,6 +51,7 @@ try {
 }
 ```
 
+`egress`を指定しない場合はすべての外向き通信が拒否されるため、この例では`example.com`への通信を許可しています。
 すべてのAPIや`Admin`クラスの使い方は[SDKリファレンス](docs/sdk.md)を参照してください。
 
 ## ドキュメント
@@ -57,4 +59,5 @@ try {
 - [SDKリファレンス](docs/sdk.md): TypeScript SDKのAPI一覧, 管理者向けAPI, トークン管理
 - [セルフホストガイド](docs/self-hosting.md): `gateway`と`orchestrator`の要件, 構築手順, オプション
 - [HTTP APIリファレンス](docs/api.md): 認証, エンドポイント一覧, スコープ, ポートプレビュー
+- [egress制御](docs/egress.md): 外向き通信の制限, クレデンシャル注入, 監査ログ
 - [開発とテスト](docs/development.md): リポジトリ構成, 開発環境の構築, テストの実行方法

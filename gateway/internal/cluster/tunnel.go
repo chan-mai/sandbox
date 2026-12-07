@@ -148,7 +148,10 @@ func (c *Cluster) attach(ctx context.Context, tc *tls.Conn, leaf *x509.Certifica
 	if err := c.refreshInfo(ctx, id); err != nil {
 		c.log.Warn("node info failed", "node", id, "err", err)
 	}
-	c.syncIndex(ctx, id)
+	// 索引同期後, 削除済みVMの分を除いて再送
+	if c.syncIndex(ctx, id) {
+		c.syncEgress(ctx, id)
+	}
 }
 
 // 証明書の期限または切断まで
