@@ -108,7 +108,7 @@ func (p *Policy) normalize() error {
 	}
 	for i := range p.Rules {
 		if err := p.normalizeRule(&p.Rules[i]); err != nil {
-			return invalid("rules[%d]: %v", i, errors.Unwrap(err))
+			return invalid("rules[%d]: %s", i, strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": "))
 		}
 	}
 	return nil

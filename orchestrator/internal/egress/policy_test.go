@@ -167,3 +167,10 @@ func TestSelectOperation(t *testing.T) {
 		t.Error("schema definition accepted")
 	}
 }
+
+func TestPolicyErrorMessage(t *testing.T) {
+	_, err := ParsePolicy([]byte(`{"rules":[{"host":"a.com"},{"host":"a..com"}]}`))
+	if err == nil || err.Error() != `invalid egress policy: rules[1]: invalid host "a..com"` {
+		t.Errorf("error: %v", err)
+	}
+}
