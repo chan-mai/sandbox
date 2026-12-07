@@ -368,6 +368,19 @@ func (c *Cluster) VMAction(ctx context.Context, id, action string, q url.Values)
 	return v, nil
 }
 
+func (c *Cluster) RenameVM(ctx context.Context, id, name string) (VM, error) {
+	nid, err := c.vmNode(id)
+	if err != nil {
+		return VM{}, err
+	}
+	var v VM
+	if err := c.call(ctx, nid, http.MethodPatch, "/v1/vms/"+url.PathEscape(id), map[string]string{"name": name}, &v); err != nil {
+		return VM{}, c.forgetIfGone(c.vms, id, err)
+	}
+	c.setVM(&v, nid)
+	return v, nil
+}
+
 func (c *Cluster) DeleteVM(ctx context.Context, id string) error {
 	nid, err := c.vmNode(id)
 	if err != nil {

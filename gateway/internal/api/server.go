@@ -35,6 +35,7 @@ type Backend interface {
 	CreateVM(ctx context.Context, req cluster.CreateRequest, q url.Values) (cluster.VM, error)
 	Restore(ctx context.Context, snapID string, req cluster.CreateRequest, q url.Values) (cluster.VM, error)
 	VMAction(ctx context.Context, id, action string, q url.Values) (cluster.VM, error)
+	RenameVM(ctx context.Context, id, name string) (cluster.VM, error)
 	DeleteVM(ctx context.Context, id string) error
 	CreateSnapshot(ctx context.Context, vmID string) (cluster.Snapshot, error)
 	ListSnapshots(ctx context.Context) []cluster.Snapshot
@@ -140,6 +141,7 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) resourceRoutes(mux *http.ServeMux, prefix string, wrap func(http.HandlerFunc) http.Handler, admin bool) {
 	mux.Handle("GET "+prefix+"/vms", wrap(s.listVMs(admin)))
 	mux.Handle("GET "+prefix+"/vms/{id}", wrap(s.getVM(admin)))
+	mux.Handle("PATCH "+prefix+"/vms/{id}", wrap(s.renameVM(admin)))
 	mux.Handle("DELETE "+prefix+"/vms/{id}", wrap(s.deleteVM(admin)))
 	for _, action := range []string{"start", "stop", "pause", "resume", "hibernate"} {
 		mux.Handle("POST "+prefix+"/vms/{id}/"+action, wrap(s.vmAction(admin, action)))
@@ -293,6 +295,34 @@ func (s *Server) deleteVM(admin bool) http.HandlerFunc {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (s *Server) renameVM(admin bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name *string `json:"name"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		if req.Name == nil {
+			writeJSON(w, http.StatusBadRequest, errorBody("name is required"))
+			return
+		}
+		if err := account.ValidateLabel(*req.Name); err != nil {
+			s.writeError(w, err)
+			return
+		}
+		if _, ok := s.lookupVM(w, r, admin, false); !ok {
+			return
+		}
+		vm, err := s.b.RenameVM(r.Context(), r.PathValue("id"), *req.Name)
+		if err != nil {
+			s.writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, vm)
 	}
 }
 

@@ -79,6 +79,21 @@ func (f *fakeNode) handler() http.Handler {
 		}
 		json.NewEncoder(w).Encode(v)
 	})
+	mux.HandleFunc("PATCH /v1/vms/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]string
+		json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		v, ok := f.vms[r.PathValue("id")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"error":"not found"}`))
+			return
+		}
+		v.Name = req["name"]
+		f.vms[v.ID] = v
+		json.NewEncoder(w).Encode(v)
+	})
 	mux.HandleFunc("POST /v1/owners/rename", func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]string
 		json.NewDecoder(r.Body).Decode(&req)
@@ -334,6 +349,12 @@ func TestMultiNode(t *testing.T) {
 		t.Errorf("tunnel target: %q", got)
 	}
 
+	if v, err := g.c.RenameVM(ctx, a.ID, "renamed"); err != nil || v.Name != "renamed" || v.Node != a.Node {
+		t.Errorf("rename vm: %+v %v", v, err)
+	}
+	if _, err := g.c.RenameVM(ctx, "vm-0000ffff", "x"); !errors.Is(err, apierr.ErrNotFound) {
+		t.Errorf("rename unknown vm: %v", err)
+	}
 	if err := g.c.RenameOwner(ctx, "bob", "bobby"); err != nil {
 		t.Fatal(err)
 	}

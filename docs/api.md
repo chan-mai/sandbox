@@ -21,6 +21,7 @@
 | POST | `/v1/vms` | VMの作成 |
 | GET | `/v1/vms` | VMの一覧取得 |
 | GET | `/v1/vms/{id}` | VMの取得 |
+| PATCH | `/v1/vms/{id}` | VMの名前の変更 |
 | DELETE | `/v1/vms/{id}` | VMの削除 |
 | POST | `/v1/vms/{id}/start` | VMの起動 |
 | POST | `/v1/vms/{id}/stop` | VMの停止 |
@@ -40,6 +41,7 @@
 | (各種) | `/v1/admin/nodes...` | ノードの追加, 削除, 参加トークンの再発行(`admin`ロール, WebUIのセッションに限定) |
 
 - `POST /v1/vms`: リクエストボディに`name`, `vcpus`, `memory_mib`, `idle_timeout`を指定できます。クエリパラメータ`wait=ready`を付けると、VMの起動完了まで待機してから応答します。`timeout`で待機時間の上限を指定できます。
+- `PATCH /v1/vms/{id}`: リクエストボディの`name`(必須, 制約は`POST /v1/vms`と同じ)に新しい名前を指定します。空文字を指定すると名前を削除します。
 - `POST /v1/vms/{id}/access`: クエリパラメータ`ttl`で有効期限(既定: `1h`, 最大: `24h`), `scopes`で付与するスコープ(カンマ区切り, 省略時は全スコープ)を指定できます。レスポンスには`token`, `expires_at`, `scopes`に加え、付与されたスコープに応じた`desktop_url`, `cdp_url`, `agent_url`が含まれます。
 - レスポンスの`node`フィールド: VMとスナップショットのレスポンスには配置先のノード名を示す`node`が含まれます。
 

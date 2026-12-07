@@ -60,6 +60,7 @@ try {
 | `desktop` | `screenshot`, `screenSize`, `move`, `click`, `scroll`, `type`, `press`, `paste`, `startRecording`, `listRecordings`, `getRecording` |
 | `desktop.getURL` | デスクトップをWebブラウザで表示するURLの取得(`desktop`スコープ限定のアクセストークンを含む) |
 | `exposePort` | ポートのプレビューURLの発行 |
+| `rename` | VMの名前の変更(空文字の指定で名前を削除, 戻り値は更新後のVM情報) |
 | `snapshot` / `hibernate` / `start` / `stop` / `pause` / `resume` / `delete` | スナップショット作成, 休止, 起動, 停止, 一時停止, 再開, 削除 |
 
 ## アクセストークンの自動管理

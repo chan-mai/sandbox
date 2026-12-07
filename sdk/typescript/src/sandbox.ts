@@ -177,6 +177,12 @@ export class Sandbox {
 		return { url: res.url, token: res.token, expiresAt: new Date(res.expires_at) };
 	}
 
+	// 空文字で名前削除
+	async rename(name: string): Promise<SandboxInfo> {
+		this.info = await this.client.api<SandboxInfo>('PATCH', this.path(), { name });
+		return this.info;
+	}
+
 	async snapshot(): Promise<SnapshotInfo> {
 		return this.client.api<SnapshotInfo>('POST', this.path('/snapshots'));
 	}

@@ -52,6 +52,16 @@ func (s *Server) Handler() http.Handler {
 		st, err := s.m.Get(r.Context(), r.PathValue("id"), r.URL.Query().Get("probe") != "false")
 		s.respond(w, http.StatusOK, st, err)
 	})
+	mux.HandleFunc("PATCH /v1/vms/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name string `json:"name"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		st, err := s.m.Rename(r.Context(), r.PathValue("id"), req.Name)
+		s.respond(w, http.StatusOK, st, err)
+	})
 	mux.HandleFunc("DELETE /v1/vms/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.m.Delete(r.Context(), r.PathValue("id")); err != nil {
 			s.writeError(w, err)

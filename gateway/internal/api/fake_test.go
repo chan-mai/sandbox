@@ -59,6 +59,13 @@ func (f *fakeBackend) VMAction(_ context.Context, id, action string, _ url.Value
 	return v, nil
 }
 
+func (f *fakeBackend) RenameVM(_ context.Context, id, name string) (cluster.VM, error) {
+	v := f.vms[id]
+	v.Name = name
+	f.vms[id] = v
+	return v, nil
+}
+
 func (f *fakeBackend) DeleteVM(_ context.Context, id string) error {
 	delete(f.vms, id)
 	return nil
@@ -132,6 +139,24 @@ func TestVMOwnership(t *testing.T) {
 	}
 	if code, body := call("GET", "/v1/admin/vms?node=n2", alice, ""); code != 200 || !strings.Contains(body, "vm-00000002") || strings.Contains(body, "vm-00000001") {
 		t.Errorf("admin list by node: %d %s", code, body)
+	}
+	if code, _ := call("PATCH", "/v1/vms/vm-00000001", bobKey, `{"name":"x"}`); code != 404 || fb.vms["vm-00000001"].Name != "" {
+		t.Errorf("bob rename alice vm: %d", code)
+	}
+	if code, body := call("PATCH", "/v1/vms/vm-00000002", bobKey, `{"name":"web"}`); code != 200 || !strings.Contains(body, `"name": "web"`) {
+		t.Errorf("rename: %d %s", code, body)
+	}
+	if code, _ := call("PATCH", "/v1/vms/vm-00000002", bobKey, `{"name":" web"}`); code != 400 {
+		t.Errorf("rename with invalid name: %d", code)
+	}
+	if code, _ := call("PATCH", "/v1/vms/vm-00000002", bobKey, `{}`); code != 400 {
+		t.Errorf("rename without name: %d", code)
+	}
+	if code, _ := call("PATCH", "/v1/vms/vm-00000002", bobKey, `{"name":""}`); code != 200 || fb.vms["vm-00000002"].Name != "" {
+		t.Errorf("clear name: %d", code)
+	}
+	if code, _ := call("PATCH", "/v1/admin/vms/vm-00000002", alice, `{"name":"by-admin"}`); code != 200 || fb.vms["vm-00000002"].Name != "by-admin" {
+		t.Errorf("admin rename: %d", code)
 	}
 	if code, _ := call("POST", "/v1/vms", bobKey, `{"name":"x","vcpus":2}`); code != 201 || fb.created[0].Owner != "bob" || *fb.created[0].VCPUs != 2 {
 		t.Errorf("create: %d %+v", code, fb.created)

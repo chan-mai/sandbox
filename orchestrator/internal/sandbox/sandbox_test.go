@@ -729,3 +729,28 @@ func TestRenameOwner(t *testing.T) {
 		t.Errorf("saved snapshot owner = %q %v", snap.Owner, err)
 	}
 }
+
+func TestRename(t *testing.T) {
+	m := newGenManager(t)
+	dir := filepath.Join(m.root, "vm0")
+	os.MkdirAll(dir, 0o755)
+	m.vms["vm-00000000"] = &vmEntry{vm: VM{ID: "vm-00000000", Name: "old", Owner: "bob"}, dir: dir}
+	ctx := context.Background()
+	if _, err := m.Rename(ctx, "vm-00000000", " bad"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("invalid name: %v", err)
+	}
+	if _, err := m.Rename(ctx, "vm-000000ff", "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown vm: %v", err)
+	}
+	st, err := m.Rename(ctx, "vm-00000000", "new")
+	if err != nil || st.Name != "new" || st.Owner != "bob" {
+		t.Fatalf("rename: %+v %v", st.VM, err)
+	}
+	var saved VM
+	if err := readJSON(filepath.Join(dir, vmFile), &saved); err != nil || saved.Name != "new" {
+		t.Errorf("saved name = %q %v", saved.Name, err)
+	}
+	if st, err := m.Rename(ctx, "vm-00000000", ""); err != nil || st.Name != "" {
+		t.Errorf("clear name: %q %v", st.Name, err)
+	}
+}

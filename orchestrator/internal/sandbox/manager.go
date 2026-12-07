@@ -844,6 +844,25 @@ func (m *Manager) Get(ctx context.Context, id string, probe bool) (VMStatus, err
 	return m.status(ctx, e, probe), nil
 }
 
+func (m *Manager) Rename(ctx context.Context, id, name string) (VMStatus, error) {
+	if err := ValidateName(name); err != nil {
+		return VMStatus{}, err
+	}
+	e, err := m.entry(id)
+	if err != nil {
+		return VMStatus{}, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	next := e.vm
+	next.Name = name
+	if err := writeJSON(filepath.Join(e.dir, vmFile), next); err != nil {
+		return VMStatus{}, err
+	}
+	e.vm = next
+	return m.status(ctx, e, false), nil
+}
+
 func (m *Manager) List(ctx context.Context) []VMStatus {
 	m.mu.Lock()
 	entries := make([]*vmEntry, 0, len(m.vms))

@@ -101,6 +101,7 @@ beforeEach(async () => {
 			res.writeHead(204).end();
 			return;
 		}
+		if (path === '/v1/vms/vm-0123abcd' && req.method === 'PATCH') return json(200, { ...vm, ...JSON.parse(body) });
 		if (path === '/v1/vms/vm-0123abcd') {
 			res.writeHead(204).end();
 			return;
@@ -132,6 +133,15 @@ describe('Sandbox', () => {
 		expect(sb.id).toBe('vm-0123abcd');
 		expect(requests[0]?.url).toBe('/v1/snapshots/snap-0000000a/restore?wait=ready&timeout=120000ms');
 		expect(JSON.parse(requests[0]?.body ?? '')).toEqual({ idle_timeout: 0, name: 'fork' });
+	});
+
+	it('名前を変更してinfoを更新', async () => {
+		const sb = await Sandbox.create({ client: client() });
+		const info = await sb.rename('web');
+		expect(requests.at(-1)).toMatchObject({ method: 'PATCH', url: '/v1/vms/vm-0123abcd' });
+		expect(JSON.parse(requests.at(-1)!.body)).toEqual({ name: 'web' });
+		expect(info.name).toBe('web');
+		expect(sb.info.name).toBe('web');
 	});
 
 	it('Agent用アクセストークンを1つ発行して共有', async () => {
