@@ -63,16 +63,16 @@ try {
 | `desktop.getURL` | デスクトップをWebブラウザで表示するURLの取得(`desktop`スコープ限定のアクセストークンを含む) |
 | `exposePort` | ポートのプレビューURLの発行 |
 | `rename` | VMの名前の変更(空文字の指定で名前を削除, 戻り値は更新後のVM情報) |
-| `updateEgress` | egressポリシーの置換(`null`の指定ですべての外向き通信と名前解決を拒否) |
+| `updateEgress` | egressポリシの置換(`null`の指定ですべての外向き通信と名前解決を拒否) |
 | `egressLogs` | egressの監査ログの取得(`limit`で件数を指定) |
 | `snapshot` / `hibernate` / `start` / `stop` / `pause` / `resume` / `delete` | スナップショット作成, 休止, 起動, 停止, 一時停止, 再開, 削除 |
 
 ## egress制御
 
-`Sandbox.create`と`Sandbox.restore`のオプション`egress`にegressポリシー(`EgressPolicy`)を指定すると、ホスト上のegressプロキシはポリシーに一致したリクエストに限定してクレデンシャルのヘッダを付与します。
+`Sandbox.create`と`Sandbox.restore`のオプション`egress`にegressポリシ(`EgressPolicy`)を指定すると、ホスト上のegressプロキシはポリシに一致したリクエストに限定してクレデンシャルのヘッダを付与します。
 `egress`を指定しない場合、VMのすべての外向き通信と名前解決が拒否されます。
 ルール, クレデンシャル, 監査ログのエントリの型はそれぞれ`EgressRule`, `EgressCredential`, `EgressLogEntry`です。
-ポリシーの形式は[egress制御](egress.md)を参照してください。
+ポリシの形式は[egress制御](egress.md)を参照してください。
 
 ```ts
 import { Sandbox } from '@chan-mai/sandbox';
@@ -99,7 +99,7 @@ SDKは用途ごとに最小限のスコープを持つアクセストークン�
 ## 管理者向けAPI
 
 `admin`ロールのユーザは`@chan-mai/sandbox/admin`の`Admin`クラスで全ユーザのVM, スナップショット, ユーザ, APIキー, ノードの参照と操作を行えます。
-`Admin`クラスの`vms.updateEgress(id, policy)`と`vms.egressLogs(id, { limit })`では他ユーザのVMのegressポリシーの置換と監査ログの取得を行えます。
+`Admin`クラスの`vms.updateEgress(id, policy)`と`vms.egressLogs(id, { limit })`では他ユーザのVMのegressポリシの置換と監査ログの取得を行えます。
 
 ```ts
 import { Admin } from '@chan-mai/sandbox/admin';

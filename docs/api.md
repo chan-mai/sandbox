@@ -29,7 +29,7 @@
 | POST | `/v1/vms/{id}/resume` | VMの再開 |
 | POST | `/v1/vms/{id}/hibernate` | VMの休止 |
 | POST | `/v1/vms/{id}/snapshots` | スナップショットの作成 |
-| PUT | `/v1/vms/{id}/egress` | egressポリシーの置換 |
+| PUT | `/v1/vms/{id}/egress` | egressポリシの置換 |
 | GET | `/v1/vms/{id}/egress/logs` | egressの監査ログの取得 |
 | GET | `/v1/snapshots` | スナップショットの一覧取得 |
 | GET | `/v1/snapshots/{id}` | スナップショットの取得 |
@@ -42,15 +42,15 @@
 | GET | `/v1/admin/nodes` | ノードの一覧取得(`admin`ロール) |
 | (各種) | `/v1/admin/nodes...` | ノードの追加, 削除, 参加トークンの再発行(`admin`ロール, WebUIのセッションに限定) |
 
-- `POST /v1/vms`: リクエストボディに`name`, `vcpus`, `memory_mib`, `idle_timeout`, `egress`(egressポリシー)を指定できます。クエリパラメータ`wait=ready`を付けると、VMの起動完了まで待機してから応答します。`timeout`で待機時間の上限を指定できます。
+- `POST /v1/vms`: リクエストボディに`name`, `vcpus`, `memory_mib`, `idle_timeout`, `egress`(egressポリシ)を指定できます。クエリパラメータ`wait=ready`を付けると、VMの起動完了まで待機してから応答します。`timeout`で待機時間の上限を指定できます。
 - `PATCH /v1/vms/{id}`: リクエストボディの`name`(必須, 制約は`POST /v1/vms`と同じ)に新しい名前を指定します。空文字を指定すると名前を削除します。
-- `PUT /v1/vms/{id}/egress`: リクエストボディにegressポリシーのJSONまたは`null`を指定します。ポリシー全体が指定した内容に置き換えられます。成功時の応答は`204`です。不正なポリシーを指定した場合の応答は`400`です。
+- `PUT /v1/vms/{id}/egress`: リクエストボディにegressポリシのJSONまたは`null`を指定します。ポリシ全体が指定した内容に置き換えられます。成功時の応答は`204`です。不正なポリシを指定した場合の応答は`400`です。
 - `GET /v1/vms/{id}/egress/logs`: クエリパラメータ`limit`(1〜1000, 既定: `100`)で取得件数を指定します。応答には新しいものから`limit`件のエントリが古い順に含まれます。
-- `POST /v1/snapshots/{id}/restore`: リクエストボディに`egress`(egressポリシー)を指定できます。
+- `POST /v1/snapshots/{id}/restore`: リクエストボディに`egress`(egressポリシ)を指定できます。
 - `POST /v1/vms/{id}/access`: クエリパラメータ`ttl`で有効期限(既定: `1h`, 最大: `24h`), `scopes`で付与するスコープ(カンマ区切り, 省略時は全スコープ)を指定できます。レスポンスには`token`, `expires_at`, `scopes`に加え、付与されたスコープに応じた`desktop_url`, `cdp_url`, `agent_url`が含まれます。
 - レスポンスの`node`フィールド: VMとスナップショットのレスポンスには配置先のノード名を示す`node`が含まれます。
 
-egressポリシーの形式と制御の仕様は[egress制御](egress.md)を参照してください。
+egressポリシの形式と制御の仕様は[egress制御](egress.md)を参照してください。
 
 ## アクセストークンのスコープ
 

@@ -196,7 +196,7 @@ func (c *Cluster) EgressLogs(ctx context.Context, vmID string, limit int) ([]jso
 	return out, nil
 }
 
-// ノード接続時, 中間CAの発行とポリシーの再送
+// ノード接続時, 中間CAの発行とポリシの再送
 func (c *Cluster) syncEgress(ctx context.Context, id string) {
 	if err := c.sendEgressCA(ctx, id); err != nil {
 		c.log.Warn("send egress ca", "node", id, "err", err)

@@ -73,10 +73,10 @@ sudo ./orchestrator -image ghcr.io/chan-mai/sandbox-image:<バージョン> -sha
 
 ### 状態の保存とファイル
 
-- `gateway`は`<state-dir>/egress.json`(パーミッション`0600`)にクレデンシャルを含むegressポリシーを平文で保存します。VMを削除すると、`egress.json`から該当するエントリが削除されます。
+- `gateway`は`<state-dir>/egress.json`(パーミッション`0600`)にクレデンシャルを含むegressポリシを平文で保存します。VMを削除すると、`egress.json`から該当するエントリが削除されます。
 - `gateway`は`<state-dir>/egress-ca.pem`と`<state-dir>/egress-ca-key.pem`にegress用ルートCAを保存します(このCAは`orchestrator`との接続に使用する内部CAとは別のCAです)。
-- `orchestrator`が接続するたびに、`gateway`はノードの中間CA(有効期間30日)を発行してルートCAとともに送信し, そのノードのVMのegressポリシーを再送します。
-- `orchestrator`は`<state-dir>/egress`に中間CAの鍵と証明書を保存し, egressポリシー自体はメモリ上に限定して保持します。
+- `orchestrator`が接続するたびに、`gateway`はノードの中間CA(有効期間30日)を発行してルートCAとともに送信し, そのノードのVMのegressポリシを再送します。
+- `orchestrator`は`<state-dir>/egress`に中間CAの鍵と証明書を保存し, egressポリシ自体はメモリ上に限定して保持します。
 
 ### egressプロキシとベーススナップショット
 
@@ -87,7 +87,7 @@ sudo ./orchestrator -image ghcr.io/chan-mai/sandbox-image:<バージョン> -sha
 
 ### 更新時の注意
 
-- この機能を含むバージョンへ更新すると、egressポリシーを持たない既存のVMではすべての外向き通信が拒否されます。必要に応じて`PUT /v1/vms/{id}/egress`でegressポリシーを設定してください。
+- この機能を含むバージョンへ更新すると、egressポリシを持たない既存のVMではすべての外向き通信が拒否されます。必要に応じて`PUT /v1/vms/{id}/egress`でegressポリシを設定してください。
 - 旧バージョンの`orchestrator`では`egress`を含む作成要求に対する応答は`400`です。
 - 仕様の詳細は[egress制御](egress.md)を参照してください。
 
@@ -100,7 +100,7 @@ sudo ./orchestrator -image ghcr.io/chan-mai/sandbox-image:<バージョン> -sha
 | `-listen` | `127.0.0.1:7070` | HTTP APIの待ち受けアドレス |
 | `-tunnel-listen` | `:7443` | `orchestrator`からの接続の待ち受けアドレス |
 | `-tunnel-advertise` | WebUIのオリジンのホスト名と`-tunnel-listen`のポート | 参加用のコマンドに表示する接続先(`<ホスト>:<ポート>`) |
-| `-state-dir` | `/var/lib/sandbox-gateway` | アカウント, ノード, 内部CA, egressポリシーの保存先 |
+| `-state-dir` | `/var/lib/sandbox-gateway` | アカウント, ノード, 内部CA, egressポリシの保存先 |
 | `-admin-socket` | `/run/sandbox-gateway/admin.sock` | `gateway invite`, `gateway enroll`, `gateway add-node`が接続するUnixドメインソケット(空文字で無効) |
 | `-preview-domain` | `localhost` | プレビュー用ドメイン(空文字で無効) |
 

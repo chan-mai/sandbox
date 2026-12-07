@@ -22,11 +22,11 @@ afterAll(async () => {
 	}
 });
 
-describe('egressポリシーによる通信制御とクレデンシャル付与', { timeout: 180_000 }, () => {
+describe('egressポリシによる通信制御とクレデンシャル付与', { timeout: 180_000 }, () => {
 	let sandbox: Sandbox;
 	const sh = async (cmd: string) => sandbox.exec(cmd, { timeout: 30_000 });
 
-	it('ポリシーを指定して作成', async () => {
+	it('ポリシを指定して作成', async () => {
 		sandbox = await Sandbox.create({ client, cpu: 2, memory: 2048, egress: policy });
 		cleanup.push(() => sandbox.delete());
 		expect(sandbox.info.state).toBe('running');
@@ -70,7 +70,7 @@ describe('egressポリシーによる通信制御とクレデンシャル付与'
 		expect(JSON.stringify(logs)).not.toContain(secret);
 	});
 
-	it('ポリシーの差し替えを即時反映, nullで全通信拒否', async () => {
+	it('ポリシの差し替えを即時反映, nullで全通信拒否', async () => {
 		await sandbox.updateEgress({ rules: [{ host: 'example.org' }] });
 		expect((await sh('curl -fsS -o /dev/null https://example.org/')).exitCode).toBe(0);
 		expect((await sh('curl -sS -m 10 -o /dev/null https://example.com/')).exitCode).not.toBe(0);
@@ -78,7 +78,7 @@ describe('egressポリシーによる通信制御とクレデンシャル付与'
 		expect((await sh('curl -sS -m 10 -o /dev/null https://example.org/')).exitCode).not.toBe(0);
 	});
 
-	it('スナップショットから復元したVMへポリシーとCAを適用', async () => {
+	it('スナップショットから復元したVMへポリシとCAを適用', async () => {
 		const snap = await sandbox.snapshot();
 		cleanup.push(() => Sandbox.deleteSnapshot(snap.id, { client }));
 		const fork = await Sandbox.restore(snap.id, { client, idleTimeout: 0, egress: policy });

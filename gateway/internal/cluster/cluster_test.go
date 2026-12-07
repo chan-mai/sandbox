@@ -600,7 +600,7 @@ func TestEgress(t *testing.T) {
 		t.Error("egress stored for vm without policy")
 	}
 
-	// 不正なポリシーは保存内容を維持
+	// 不正なポリシは保存内容を維持
 	if err := g.c.UpdateEgress(ctx, v.ID, json.RawMessage(`{"invalid":true}`)); err == nil {
 		t.Error("invalid policy accepted")
 	}

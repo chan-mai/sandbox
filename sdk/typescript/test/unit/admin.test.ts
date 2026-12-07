@@ -99,7 +99,7 @@ describe('Admin', () => {
 		]);
 	});
 
-	it('他ユーザのVMのegressポリシー差し替え, 監査ログ取得', async () => {
+	it('他ユーザのVMのegressポリシ差し替え, 監査ログ取得', async () => {
 		const a = admin();
 		await a.vms.updateEgress('vm-0123abcd', { rules: [] });
 		expect(await a.vms.egressLogs('vm-0123abcd', { limit: 5 })).toEqual([]);

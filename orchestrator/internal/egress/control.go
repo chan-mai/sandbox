@@ -177,7 +177,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-// orchestrator側, ポリシーとクレデンシャルはメモリ上のみ
+// orchestrator側, ポリシとクレデンシャルはメモリ上のみ
 type Controller struct {
 	exe     string
 	dir     string
@@ -320,7 +320,7 @@ func (c *Controller) SetPolicy(id string, pol *Policy) error {
 	return c.put("/v1/vms/"+id+"/policy", pol)
 }
 
-// プロセス継続時は既存ポリシーを維持
+// プロセス継続時は既存ポリシを維持
 func (c *Controller) Start(ctx context.Context) error {
 	c.mu.Lock()
 	c.started = true

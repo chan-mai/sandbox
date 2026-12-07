@@ -144,7 +144,7 @@ describe('Sandbox', () => {
 		expect(JSON.parse(requests[0]?.body ?? '')).toEqual({ idle_timeout: 0, name: 'fork' });
 	});
 
-	it('egressポリシーを指定して作成, 復元', async () => {
+	it('egressポリシを指定して作成, 復元', async () => {
 		const egress = {
 			rules: [{ host: 'api.github.com', methods: ['GET'], credential: 'github' }, { host: 'registry.npmjs.org' }],
 			credentials: { github: { header: 'Authorization', value: 'Bearer t' } },
@@ -155,7 +155,7 @@ describe('Sandbox', () => {
 		expect(JSON.parse(requests[1]!.body)).toEqual({ egress });
 	});
 
-	it('egressポリシーの差し替えと監査ログの取得', async () => {
+	it('egressポリシの差し替えと監査ログの取得', async () => {
 		const sb = await Sandbox.create({ client: client() });
 		await sb.updateEgress({ rules: [{ host: '*' }] });
 		await sb.updateEgress(null);

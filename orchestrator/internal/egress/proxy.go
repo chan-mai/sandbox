@@ -150,7 +150,7 @@ func (p *Proxy) VMs() []VMState {
 	return out
 }
 
-// アドレス不変時は既存の待ち受けとポリシーを維持
+// アドレス不変時は既存の待ち受けとポリシを維持
 func (p *Proxy) SetNetwork(id string, n VMNetwork) error {
 	if !n.HostAddr.Is4() || !n.PeerAddr.Is4() {
 		return errors.New("host_addr and peer_addr must be IPv4 addresses")
