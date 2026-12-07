@@ -12,8 +12,9 @@ const vms = ref<(SandboxInfo & Placed)[]>();
 const query = ref('');
 const creating = ref(false);
 const deleting = ref<SandboxInfo>();
+const renaming = ref<SandboxInfo>();
 const rows = ref<HTMLElement>();
-const { busy, run, snapshot, remove } = useVMActions();
+const { busy, run, rename, snapshot, remove } = useVMActions();
 
 const { refresh } = usePolling(async () => {
 	const first = vms.value === undefined;
@@ -47,6 +48,14 @@ function primary(vm: SandboxInfo): VMAction | undefined {
 async function act(vm: SandboxInfo, action: VMAction): Promise<void> {
 	await run(vm.id, action);
 	await refresh();
+}
+
+async function submitRename(name: string): Promise<void> {
+	const vm = renaming.value;
+	if (vm !== undefined && (await rename(vm.id, name)) !== undefined) {
+		renaming.value = undefined;
+		await refresh();
+	}
 }
 
 async function confirmDelete(): Promise<void> {
@@ -135,6 +144,7 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 									:state="vm.state"
 									:disabled="busy.has(vm.id)"
 									@open="navigateTo(`${prefix}/machines/${vm.id}`)"
+									@rename="renaming = vm"
 									@action="a => act(vm, a)"
 									@snapshot="snapshot(vm.id)"
 									@delete="deleting = vm"
@@ -153,6 +163,12 @@ async function onCreated(vm: SandboxInfo): Promise<void> {
 		</div>
 
 		<CreateMachineDialog v-if="!admin" :open="creating" @close="creating = false" @created="onCreated" />
+		<RenameMachineDialog
+			:vm="renaming"
+			:pending="renaming !== undefined && busy.has(renaming.id)"
+			@close="renaming = undefined"
+			@rename="submitRename"
+		/>
 		<ConfirmDialog
 			:open="deleting !== undefined"
 			title="Delete machine"

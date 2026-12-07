@@ -21,6 +21,7 @@ export function useVMActions() {
 	return {
 		busy,
 		run: (id: string, action: VMAction) => track(id, () => api<SandboxInfo>(vmPath(id, `/${action}`), { method: 'POST' })),
+		rename: (id: string, name: string) => track(id, () => api<SandboxInfo>(vmPath(id), { method: 'PATCH', body: { name } })),
 		snapshot: (id: string) =>
 			track(id, async () => {
 				const snap = await api<SnapshotInfo>(vmPath(id, '/snapshots'), { method: 'POST' });

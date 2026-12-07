@@ -34,10 +34,11 @@ export function useMotion(variant: Variant = 'fade') {
 	};
 }
 
+// 完了後transform除去, 行のstacking context回避
 export function staggerIn(targets: gsap.TweenTarget): void {
 	gsap.fromTo(
 		targets,
 		{ autoAlpha: 0, y: 6 },
-		{ autoAlpha: 1, y: 0, duration: motionDuration(0.25), stagger: motionDuration(0.03), ease: 'power2.out' },
+		{ autoAlpha: 1, y: 0, duration: motionDuration(0.25), stagger: motionDuration(0.03), ease: 'power2.out', clearProps: 'transform' },
 	);
 }
