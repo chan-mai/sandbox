@@ -25,6 +25,8 @@
         <value type="int" value="2"/>
         <value type="int" value="3"/>
         <value type="int" value="4"/>
+        <value type="int" value="5"/>
+        <value type="int" value="6"/>
       </property>
     </property>
   </property>
@@ -47,6 +49,15 @@
       <property name="items" type="array">
         <value type="string" value="chromium-browser.desktop"/>
       </property>
+    </property>
+    <property name="plugin-5" type="string" value="separator">
+      <property name="style" type="uint" value="1"/>
+    </property>
+    <property name="plugin-6" type="string" value="tasklist">
+      <property name="show-labels" type="bool" value="false"/>
+      <property name="flat-buttons" type="bool" value="true"/>
+      <property name="show-handle" type="bool" value="false"/>
+      <property name="grouping" type="uint" value="0"/>
     </property>
   </property>
 </channel>
