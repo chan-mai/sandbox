@@ -58,6 +58,7 @@ try {
 | `exec` | コマンドの実行 |
 | `files` | `read`, `readText`, `write`, `mkdir`, `list`, `stat`, `remove` |
 | `pty.create` | PTYの作成 |
+| `process.spawn` | シェルを介さないプログラムの起動(argvでプログラムと引数を指定, 標準入出力と標準エラー出力をバイナリのまま中継, 戻り値の`Process`で`onStdout`, `onStderr`, `write`, `closeStdin`, `close`, `exited`を使用) |
 | `browser.connect` / `cdpEndpoint` | CDPでの接続, 接続先エンドポイントの取得 |
 | `desktop` | `screenshot`, `screenSize`, `move`, `click`, `scroll`, `type`, `press`, `paste`, `startRecording`, `listRecordings`, `getRecording` |
 | `desktop.getURL` | デスクトップをWebブラウザで表示するURLの取得(`desktop`スコープ限定のアクセストークンを含む) |

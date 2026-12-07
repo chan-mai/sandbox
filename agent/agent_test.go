@@ -440,3 +440,91 @@ func TestForward(t *testing.T) {
 		t.Errorf("without upgrade: %d", res.StatusCode)
 	}
 }
+
+func dialProcess(t *testing.T, ts *httptest.Server, query url.Values) *websocket.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/process?"+query.Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+func TestProcessRelaysBinaryStdioAndExitCode(t *testing.T) {
+	ts, _ := newTestServer(t)
+	conn := dialProcess(t, ts, url.Values{"argv": {"bash", "-c", "cat; echo err >&2; exit 5"}})
+	defer conn.CloseNow()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	input := make([]byte, 256*1024)
+	for i := range input {
+		input[i] = byte(i)
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, input); err != nil {
+		t.Fatal(err)
+	}
+	conn.Write(ctx, websocket.MessageText, []byte(`{"type":"close_stdin"}`))
+	var stdout, stderr bytes.Buffer
+	for {
+		typ, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		if typ == websocket.MessageBinary {
+			switch data[0] {
+			case processStdout:
+				stdout.Write(data[1:])
+			case processStderr:
+				stderr.Write(data[1:])
+			default:
+				t.Fatalf("stream byte %d", data[0])
+			}
+			continue
+		}
+		var c processControl
+		json.Unmarshal(data, &c)
+		if c.Type != "exit" || c.ExitCode == nil || *c.ExitCode != 5 {
+			t.Errorf("control = %s", data)
+		}
+		break
+	}
+	if !bytes.Equal(stdout.Bytes(), input) {
+		t.Errorf("stdout differs from input: %d bytes", stdout.Len())
+	}
+	if stderr.String() != "err\n" {
+		t.Errorf("stderr = %q", stderr.String())
+	}
+}
+
+func TestProcessCloseKillsProcessGroup(t *testing.T) {
+	ts, _ := newTestServer(t)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	conn := dialProcess(t, ts, url.Values{"argv": {"bash", "-c", "sleep 60 & echo $! > " + pidFile + "; wait"}})
+	var pid int
+	for range 100 {
+		if b, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(b), "\n") {
+			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if pid == 0 {
+		t.Fatal("process did not start")
+	}
+	conn.Close(websocket.StatusNormalClosure, "")
+	if !processGone(pid) {
+		syscall.Kill(pid, syscall.SIGKILL)
+		t.Error("child survived client close")
+	}
+}
+
+func TestProcessRejectsMissingArgvAndBadEnv(t *testing.T) {
+	ts, _ := newTestServer(t)
+	for _, q := range []url.Values{{}, {"argv": {"true"}, "env": {"NOEQUALS"}}, {"argv": {"true"}, "cwd": {"relative"}}} {
+		if code, _, _ := do(t, http.MethodGet, ts.URL+"/process?"+q.Encode(), nil); code != http.StatusBadRequest {
+			t.Errorf("%v: status = %d", q, code)
+		}
+	}
+}

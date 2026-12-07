@@ -1,7 +1,9 @@
 import { Client } from './client.js';
+import { Process } from './process.js';
 import { Pty } from './pty.js';
 
 import type { ClientOptions } from './client.js';
+import type { ProcessOptions } from './process.js';
 import type { PtyOptions } from './pty.js';
 import type {
 	ClickOptions,
@@ -69,6 +71,7 @@ export class Sandbox {
 
 	readonly files: SandboxFiles;
 	readonly pty: SandboxPty;
+	readonly process: SandboxProcess;
 	readonly browser: SandboxBrowser;
 	readonly desktop: SandboxDesktop;
 
@@ -78,6 +81,7 @@ export class Sandbox {
 		this.#apiBase = apiBase;
 		this.files = new SandboxFiles(this);
 		this.pty = new SandboxPty(this);
+		this.process = new SandboxProcess(this);
 		this.browser = new SandboxBrowser(this);
 		this.desktop = new SandboxDesktop(this);
 	}
@@ -344,6 +348,29 @@ export class SandboxPty {
 		if (opts.rows !== undefined) u.searchParams.set('rows', String(opts.rows));
 		if (opts.cwd !== undefined) u.searchParams.set('cwd', opts.cwd);
 		return Pty.open(u.toString());
+	}
+}
+
+export class SandboxProcess {
+	readonly #sb: Sandbox;
+
+	constructor(sb: Sandbox) {
+		this.#sb = sb;
+	}
+
+	// シェルを介さずargv直接起動
+	async spawn(argv: readonly string[], opts: ProcessOptions = {}): Promise<Process> {
+		if (argv.length === 0) {
+			throw new Error('argv must not be empty');
+		}
+		const a = await this.#sb.access('agent');
+		const u = new URL(a.url + '/process');
+		u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
+		u.searchParams.set('access_token', a.token);
+		for (const arg of argv) u.searchParams.append('argv', arg);
+		for (const [k, v] of Object.entries(opts.env ?? {})) u.searchParams.append('env', `${k}=${v}`);
+		if (opts.cwd !== undefined) u.searchParams.set('cwd', opts.cwd);
+		return Process.open(u.toString());
 	}
 }
 

@@ -39,6 +39,7 @@ func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /exec", s.exec)
 	mux.HandleFunc("GET /pty", s.pty)
+	mux.HandleFunc("GET /process", s.process)
 	mux.HandleFunc("GET /files", s.getFile)
 	mux.HandleFunc("PUT /files", s.putFile)
 	mux.HandleFunc("DELETE /files", s.deleteFile)

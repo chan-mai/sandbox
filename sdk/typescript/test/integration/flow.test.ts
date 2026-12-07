@@ -56,6 +56,25 @@ describe('サンドボックスの一連の操作', { timeout: 180_000 }, () => 
 		expect(out).toContain('30 100');
 	});
 
+	it('Processで標準入出力をバイナリのまま中継, 終了コードを取得', async () => {
+		const proc = await sandbox.process.spawn(['sh', '-c', 'cat; echo "$GREETING" >&2; exit 4'], {
+			cwd: '/root',
+			env: { GREETING: 'hi' },
+		});
+		const stdout: Uint8Array[] = [];
+		let stderr = '';
+		proc.onStdout(d => stdout.push(d.slice()));
+		proc.onStderr(d => {
+			stderr += new TextDecoder().decode(d);
+		});
+		const input = Uint8Array.from({ length: 4096 }, (_, i) => i % 256);
+		proc.write(input);
+		proc.closeStdin();
+		expect(await proc.exited).toBe(4);
+		expect(Buffer.concat(stdout)).toEqual(Buffer.from(input));
+		expect(stderr).toBe('hi\n');
+	});
+
 	it('CDP経由でブラウザへ接続, ページを操作', async () => {
 		const browser = await sandbox.browser.connect();
 		try {
