@@ -1,8 +1,10 @@
 package egress
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -284,5 +286,38 @@ func TestICMPTypeElements(t *testing.T) {
 	_, icmp := grantElements(netip.MustParseAddr("192.0.2.1"), p.Grants("a.com"), "")
 	if want := []string{"192.0.2.1 . 8", "192.0.2.1 . 13-14"}; !slices.Equal(icmp, want) {
 		t.Errorf("icmp elements %v, want %v", icmp, want)
+	}
+}
+
+func TestGraphQLAmbiguousRequest(t *testing.T) {
+	p := mustPolicy(t, examplePolicy)
+	for _, body := range []string{
+		`{"query":"mutation Evil { a }","Query":"query Safe { a }"}`,
+		`{"query":"mutation Evil { a }","query":"query Safe { a }"}`,
+		`[{"query":"mutation Evil { a }","query":"query Safe { a }"}]`,
+	} {
+		req := Request{Host: "api.github.com", Method: "POST", Path: "/graphql", Secure: true, GraphQL: gqlBody(body)}
+		if r, ok := p.Match(req); ok && r.Credential != "" {
+			t.Errorf("%s: matched credential rule", body)
+		}
+	}
+	r := httptest.NewRequest(http.MethodGet, "/graphql?query=query+Safe+%7B+a+%7D&query=mutation+Evil+%7B+a+%7D", nil)
+	if _, err := GraphQLOperations(r); err == nil {
+		t.Error("duplicate query parameter accepted")
+	}
+}
+
+func TestGraphQLLargeBodyRestored(t *testing.T) {
+	orig := make([]byte, maxGraphQLBody+100)
+	for i := range orig {
+		orig[i] = byte('a' + i%26)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(orig))
+	if _, err := GraphQLOperations(r); err == nil {
+		t.Fatal("large body accepted")
+	}
+	got, err := io.ReadAll(r.Body)
+	if err != nil || !bytes.Equal(got, orig) {
+		t.Errorf("body not restored: len %d, err %v", len(got), err)
 	}
 }

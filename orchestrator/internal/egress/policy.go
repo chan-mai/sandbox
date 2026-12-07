@@ -4,6 +4,7 @@ package egress
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -540,6 +541,9 @@ const maxGraphQLBody = 1 << 20
 func GraphQLOperations(r *http.Request) ([]Operation, error) {
 	if r.Method == http.MethodGet {
 		q := r.URL.Query()
+		if len(q["query"]) > 1 || len(q["operationName"]) > 1 {
+			return nil, errors.New("duplicate graphql query parameter")
+		}
 		op, err := SelectOperation(q.Get("query"), q.Get("operationName"))
 		if err != nil {
 			return nil, err
@@ -549,16 +553,21 @@ func GraphQLOperations(r *http.Request) ([]Operation, error) {
 	if r.Method != http.MethodPost || r.Body == nil {
 		return nil, errors.New("graphql request must be GET or POST")
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxGraphQLBody+1))
-	r.Body.Close()
+	orig := r.Body
+	body, err := io.ReadAll(io.LimitReader(orig, maxGraphQLBody+1))
+	if err == nil && len(body) > maxGraphQLBody {
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(body), orig), orig}
+		return nil, errors.New("graphql request body is too large")
+	}
+	orig.Close()
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	if len(body) > maxGraphQLBody {
-		r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), r.Body))
-		return nil, errors.New("graphql request body is too large")
-	}
+	// キー完全一致, 重複キーはエラー
 	type payload struct {
 		Query         string `json:"query"`
 		OperationName string `json:"operationName"`
@@ -566,12 +575,12 @@ func GraphQLOperations(r *http.Request) ([]Operation, error) {
 	var batch []payload
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) > 0 && trimmed[0] == '[' {
-		if err := json.Unmarshal(trimmed, &batch); err != nil {
+		if err := jsonv2.Unmarshal(trimmed, &batch); err != nil {
 			return nil, err
 		}
 	} else {
 		var one payload
-		if err := json.Unmarshal(trimmed, &one); err != nil {
+		if err := jsonv2.Unmarshal(trimmed, &one); err != nil {
 			return nil, err
 		}
 		batch = []payload{one}
