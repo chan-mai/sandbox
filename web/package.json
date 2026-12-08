@@ -13,7 +13,7 @@
 		"format:check": "oxfmt --check"
 	},
 	"dependencies": {
-		"@chan-mai/sandbox": "^4.5.0",
+		"@chan-mai/sandbox": "^4.9.0",
 		"@codemirror/lang-json": "^6.0.2",
 		"@codemirror/language": "^6.13.1",
 		"@codemirror/lint": "^6.9.8",
