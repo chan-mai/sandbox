@@ -58,6 +58,19 @@ function setProtocol(r: EgressRule, value: Protocol): void {
 	}
 }
 
+function setAction(r: EgressRule, value: string): void {
+	if (value === 'deny') {
+		r.action = 'deny';
+		delete r.credential;
+	} else {
+		delete r.action;
+	}
+}
+
+function protocolLabel(r: EgressRule, p: { value: Protocol; label: string }): string {
+	return p.value === '' && blocksAll(r) ? 'All' : p.label;
+}
+
 function setText(r: EgressRule, key: 'path' | 'credential', value: string): void {
 	if (value === '') {
 		delete r[key];
@@ -146,13 +159,23 @@ function setValue(c: EgressCredential, value: string): void {
 				<div class="flex items-center gap-2">
 					<span class="w-6 text-center text-subtle">{{ i + 1 }}</span>
 					<select
+						:value="r.action ?? 'allow'"
+						:class="[field, r.action === 'deny' ? 'text-danger' : '']"
+						class="w-24 shrink-0"
+						aria-label="Action"
+						@change="setAction(r, ($event.target as HTMLSelectElement).value)"
+					>
+						<option value="allow">Allow</option>
+						<option value="deny">Deny</option>
+					</select>
+					<select
 						:value="r.protocol ?? ''"
 						:class="field"
-						class="w-36"
+						class="flex-1 sm:w-36 sm:flex-none"
 						aria-label="Protocol"
 						@change="setProtocol(r, ($event.target as HTMLSelectElement).value as Protocol)"
 					>
-						<option v-for="p in protocols" :key="p.value" :value="p.value">{{ p.label }}</option>
+						<option v-for="p in protocols" :key="p.value" :value="p.value">{{ protocolLabel(r, p) }}</option>
 					</select>
 					<div class="ml-auto flex">
 						<button
@@ -226,7 +249,7 @@ function setValue(c: EgressCredential, value: string): void {
 							placeholder="Any (e.g. /repos/**)"
 							@change="setText(r, 'path', ($event.target as HTMLInputElement).value.trim())"
 						/>
-						<template v-if="r.protocol !== 'http'">
+						<template v-if="r.protocol !== 'http' && r.action !== 'deny'">
 							<label :for="`rule-${i}-credential`" class="text-muted">Credential</label>
 							<select
 								:id="`rule-${i}-credential`"

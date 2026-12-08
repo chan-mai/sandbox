@@ -226,19 +226,16 @@ func applyNetnsRules(nw *ImageNetwork, ns string, index int) error {
 	return runInput(fmt.Sprintf(`table ip %[1]s
 delete table ip %[1]s
 table ip %[1]s {
-  set %[2]s {
-    type ipv4_addr . inet_proto . inet_service
-    flags interval,timeout
-  }
-  set %[10]s {
-    type ipv4_addr . icmp_type
-    flags interval,timeout
-  }
-  chain %[11]s {
+  chain %[2]s {
   }
   chain %[12]s {
     limit rate 20/second burst 40 packets log prefix "%[16]s" group %[13]d snaplen %[14]d
     accept
+  }
+  chain %[10]s {
+    limit rate 20/second burst 40 packets log prefix "%[11]s" group %[13]d snaplen %[14]d
+    meta l4proto tcp reject with tcp reset
+    reject with icmp type admin-prohibited
   }
   chain denied {
     limit rate 20/second burst 40 packets log prefix "%[17]s" group %[13]d snaplen %[14]d
@@ -262,9 +259,7 @@ table ip %[1]s {
     ct state established,related accept
     iifname "%[3]s" oifname "%[4]s" ct status dnat accept
     iifname "%[3]s" ip daddr { %[15]s } goto blocked
-    iifname "%[3]s" oifname "%[4]s" jump %[11]s
-    iifname "%[3]s" oifname "%[4]s" ip daddr . meta l4proto . th dport @%[2]s goto %[12]s
-    iifname "%[3]s" oifname "%[4]s" ip daddr . icmp type @%[10]s goto %[12]s
+    iifname "%[3]s" oifname "%[4]s" jump %[2]s
     iifname "%[3]s" goto denied
   }
   chain postrouting {
@@ -272,7 +267,7 @@ table ip %[1]s {
     oifname "%[4]s" masquerade
   }
 }
-`, egress.NetnsTable, egress.L4AllowSet, nw.Tap, nsVeth, host, tapHost.Addr(), egress.HTTPPort, egress.HTTPSPort, egress.DNSPort, egress.ICMPAllowSet, egress.StaticChain,
+`, egress.NetnsTable, egress.PolicyChain, nw.Tap, nsVeth, host, tapHost.Addr(), egress.HTTPPort, egress.HTTPSPort, egress.DNSPort, egress.RuleDeniedChain, egress.NFLogRule,
 		egress.AllowedChain, egress.NFLogGroup, egress.NFLogSnaplen, blockedPrefixes(), egress.NFLogAllow, egress.NFLogDeny, egress.NFLogBlocked), "ip", "netns", "exec", ns, "nft", "-f", "-")
 }
 

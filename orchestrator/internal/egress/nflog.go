@@ -20,6 +20,7 @@ const (
 	NFLogAllow   = "allow"
 	NFLogDeny    = "deny"
 	NFLogBlocked = "blocked"
+	NFLogRule    = "rule"
 )
 
 type closerFunc func()
@@ -114,6 +115,8 @@ func parseNFLog(prefix string, payload []byte) (LogEntry, bool) {
 		e.Reason = "no matching rule"
 	case NFLogBlocked:
 		e.Reason = "destination address is not allowed"
+	case NFLogRule:
+		e.Reason = "denied by rule"
 	default:
 		return LogEntry{}, false
 	}

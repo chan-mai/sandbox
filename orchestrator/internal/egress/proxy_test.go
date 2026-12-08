@@ -385,10 +385,10 @@ func TestProxyDNS(t *testing.T) {
 	allowed := strings.Join(env.allowed, "")
 	env.mu.Unlock()
 	for _, want := range []string{
-		"add element ip sandbox l4_allow { 192.0.2.1 . tcp . 5432 timeout 3600s, 192.0.2.1 . tcp . 6000-6010 timeout 3600s }",
-		"add element ip sandbox l4_allow { 192.0.2.1 . udp . 123 timeout 3600s }",
-		"add element ip sandbox icmp_allow { 192.0.2.1 . 0-255 timeout 3600s }",
-		"destroy element ip sandbox l4_allow { 192.0.2.1 . tcp . 6000-6010 }",
+		"add element ip sandbox p1_r5 { 192.0.2.1 timeout 3600s }",
+		"add element ip sandbox p1_r6 { 192.0.2.1 timeout 3600s }",
+		"add element ip sandbox p1_r7 { 192.0.2.1 timeout 3600s }",
+		"destroy element ip sandbox p1_r5 { 192.0.2.1 }",
 	} {
 		if !strings.Contains(allowed, want) {
 			t.Errorf("missing %q in\n%s", want, allowed)
@@ -408,6 +408,40 @@ func TestProxyHTTP(t *testing.T) {
 	// 平文ではクレデンシャル付きの規則に不一致
 	if res.StatusCode != 403 || len(env.requests()) != 0 {
 		t.Errorf("credential over http: %d", res.StatusCode)
+	}
+}
+
+func TestProxyDeny(t *testing.T) {
+	env := newTestEnv(t, `{"rules":[{"host":"blocked.example","action":"deny"},{"host":"api.github.com","methods":["DELETE"],"action":"deny"},{"host":"*"}]}`)
+	if rc := query(t, "blocked.example."); rc != dnsmessage.RCodeNameError {
+		t.Errorf("denied name: %v", rc)
+	}
+	if rc := query(t, "api.github.com."); rc != dnsmessage.RCodeSuccess {
+		t.Errorf("conditionally denied name: %v", rc)
+	}
+	// 上流はTLSのみ受付, GETは上流の400
+	for method, want := range map[string]int{"DELETE": 403, "GET": 400} {
+		req, _ := http.NewRequest(method, "http://127.0.0.1:15080/", nil)
+		req.Host = "api.github.com"
+		res, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Errorf("%s: %d, want %d", method, res.StatusCode, want)
+		}
+	}
+	logs, err := ReadLogs(env.logFile, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range logs {
+		found = found || e.Method == "DELETE" && e.Reason == "denied by rule"
+	}
+	if !found {
+		t.Errorf("deny log missing: %+v", logs)
 	}
 }
 

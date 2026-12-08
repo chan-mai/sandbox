@@ -37,6 +37,7 @@ func TestParseNFLog(t *testing.T) {
 		{NFLogDeny, packet(t, &layers.ICMPv4{TypeCode: layers.CreateICMPv4TypeCode(8, 0)}, gopacket.Payload("ping")), LogEntry{Protocol: "icmp", Host: "1.1.1.1", Method: "echo-request", Decision: "deny", Reason: "no matching rule"}},
 		{NFLogAllow, packet(t, &layers.TCP{SrcPort: 40000, DstPort: 22, SYN: true}), LogEntry{Protocol: "tcp", Host: "1.1.1.1", Port: 22, Decision: "allow"}},
 		{NFLogBlocked, packet(t, &layers.UDP{SrcPort: 40000, DstPort: 123}), LogEntry{Protocol: "udp", Host: "1.1.1.1", Port: 123, Decision: "deny", Reason: "destination address is not allowed"}},
+		{NFLogRule, packet(t, &layers.TCP{SrcPort: 40000, DstPort: 22, SYN: true}), LogEntry{Protocol: "tcp", Host: "1.1.1.1", Port: 22, Decision: "deny", Reason: "denied by rule"}},
 	} {
 		got, ok := parseNFLog(c.prefix, c.payload)
 		if !ok || got != c.want {

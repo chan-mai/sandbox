@@ -34,6 +34,11 @@ export function isNetworkRule(r: EgressRule): boolean {
 	return r.protocol === 'tcp' || r.protocol === 'udp' || r.protocol === 'icmp';
 }
 
+// 全プロトコルの拒否
+export function blocksAll(r: EgressRule): boolean {
+	return r.action === 'deny' && r.protocol === undefined && !r.methods?.length && !r.path && r.graphql === undefined;
+}
+
 // 数値のみの要素は数値, 他は範囲文字列
 export function parsePorts(text: string): (number | string)[] {
 	return text

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -96,11 +95,11 @@ func TestPolicyModes(t *testing.T) {
 	if !p.AllowsName("db.example.com") || p.AllowsName("example.com") {
 		t.Error("AllowsName")
 	}
-	if got := p.Grants("db.example.com"); len(got) != 1 || got[0].Protocol != ProtoTCP || len(got[0].Ports) != 2 || got[0].Ports[1] != (PortRange{6000, 6010}) {
-		t.Errorf("Grants: %+v", got)
+	if got := p.NameSets("db.example.com"); !slices.Equal(got, []string{"p0_r5"}) {
+		t.Errorf("NameSets: %v", got)
 	}
-	if got := p.Grants("time.example.com"); len(got) != 2 || got[0].Protocol != ProtoUDP || got[1].Protocol != ProtoICMP {
-		t.Errorf("Grants udp, icmp: %+v", got)
+	if got := p.NameSets("time.example.com"); !slices.Equal(got, []string{"p0_r6", "p0_r7"}) {
+		t.Errorf("NameSets udp, icmp: %v", got)
 	}
 	if p.TLSMode("time.example.com") != ModeDeny {
 		t.Error("icmp rule allows tls")
@@ -146,6 +145,8 @@ func TestPolicyValidation(t *testing.T) {
 		`{"rules":[{"host":"a.com","graphql":{"operations":["read"]}}]}`,
 		`{"rules":[],"credentials":{"c":{"header":"Host","value":"x"}}}`,
 		`{"rules":[],"credentials":{"c":{"header":"X-Token","value":"a\nb"}}}`,
+		`{"rules":[{"host":"a.com","action":"block"}]}`,
+		`{"rules":[{"host":"a.com","action":"deny","credential":"c"}],"credentials":{"c":{"header":"X","value":"v"}}}`,
 	} {
 		if _, err := ParsePolicy([]byte(s)); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v", s, err)
@@ -205,26 +206,107 @@ func TestSelectOperation(t *testing.T) {
 }
 
 func TestResetScript(t *testing.T) {
-	p := mustPolicy(t, `{"rules":[{"host":"1.1.1.1","protocol":"icmp"},{"host":"1.1.1.1/24","protocol":"udp","ports":[123,"120-125"]},{"host":"*","protocol":"tcp","ports":[22]},{"host":"a.com","ports":[2222]},{"host":"*.b.com","protocol":"icmp","icmp_types":["echo-request"]}]}`)
+	p := mustPolicy(t, `{"rules":[{"host":"1.1.1.1","protocol":"icmp"},{"host":"1.1.1.1/24","protocol":"udp","ports":[123,"120-125"]},{"host":"a.com","ports":[22],"action":"deny"},{"host":"*","protocol":"tcp","ports":[22]},{"host":"a.com","ports":[2222]},{"host":"*.b.com","protocol":"icmp","icmp_types":["echo-request"]},{"host":"c.com","action":"deny"},{"host":"10.0.0.0/8","action":"deny"},{"host":"d.com","methods":["DELETE"],"action":"deny"}]}`)
 	if p.Rules[1].Host != "1.1.1.0/24" {
 		t.Errorf("cidr not masked: %s", p.Rules[1].Host)
 	}
-	want := "flush set ip sandbox l4_allow\nflush set ip sandbox icmp_allow\nflush chain ip sandbox static\n" +
-		"add rule ip sandbox static ip daddr 1.1.1.1/32 icmp type { 0-255 } goto allowed\n" +
-		"add rule ip sandbox static ip daddr 1.1.1.0/24 meta l4proto udp th dport { 120-125 } goto allowed\n" +
-		"add rule ip sandbox static ip daddr 0.0.0.0/0 meta l4proto tcp th dport { 22 } goto allowed\n"
-	if got := resetScript(p); got != want {
+	p.gen = 2
+	want := "flush chain ip sandbox policy_rules\n" +
+		"add rule ip sandbox policy_rules ip daddr 1.1.1.1/32 meta l4proto icmp goto allowed\n" +
+		"add rule ip sandbox policy_rules ip daddr 1.1.1.0/24 meta l4proto udp th dport { 120-125 } goto allowed\n" +
+		"add set ip sandbox p2_r2 { type ipv4_addr; flags timeout; }\nflush set ip sandbox p2_r2\n" +
+		"add rule ip sandbox policy_rules ip daddr @p2_r2 meta l4proto tcp th dport { 22 } goto rule_denied\n" +
+		"add rule ip sandbox policy_rules ip daddr 0.0.0.0/0 meta l4proto tcp th dport { 22 } goto allowed\n" +
+		"add set ip sandbox p2_r4 { type ipv4_addr; flags timeout; }\nflush set ip sandbox p2_r4\n" +
+		"add rule ip sandbox policy_rules ip daddr @p2_r4 meta l4proto tcp th dport { 2222 } goto allowed\n" +
+		"add set ip sandbox p2_r5 { type ipv4_addr; flags timeout; }\nflush set ip sandbox p2_r5\n" +
+		"add rule ip sandbox policy_rules ip daddr @p2_r5 icmp type { 8 } goto allowed\n" +
+		"add set ip sandbox p2_r6 { type ipv4_addr; flags timeout; }\nflush set ip sandbox p2_r6\n" +
+		"add rule ip sandbox policy_rules ip daddr @p2_r6 goto rule_denied\n" +
+		"add rule ip sandbox policy_rules ip daddr 10.0.0.0/8 goto rule_denied\n"
+	if got := resetScript(nil, p); got != want {
 		t.Errorf("reset script:\n%s\nwant:\n%s", got, want)
 	}
-	if got := resetScript(nil); got != "flush set ip sandbox l4_allow\nflush set ip sandbox icmp_allow\nflush chain ip sandbox static\n" {
-		t.Errorf("reset script nil: %s", got)
+	want = "flush chain ip sandbox policy_rules\ndestroy set ip sandbox p2_r2\ndestroy set ip sandbox p2_r4\ndestroy set ip sandbox p2_r5\ndestroy set ip sandbox p2_r6\n"
+	if got := resetScript(p, nil); got != want {
+		t.Errorf("reset script nil:\n%s\nwant:\n%s", got, want)
 	}
 	// 静的な宛先はDNS連動の対象外
-	if g := p.Grants("x.b.com"); len(g) != 1 || g[0].Protocol != ProtoICMP {
-		t.Errorf("grants x.b.com: %+v", g)
+	if g := p.NameSets("x.a.com"); len(g) != 0 {
+		t.Errorf("sets x.a.com: %v", g)
 	}
-	if g := p.Grants("c.com"); len(g) != 0 || !p.AllowsName("c.com") {
-		t.Errorf("grants c.com: %+v", g)
+	if g := p.NameSets("a.com"); !slices.Equal(g, []string{"p2_r2", "p2_r4"}) {
+		t.Errorf("sets a.com: %v", g)
+	}
+	if g := p.NameSets("e.com"); len(g) != 0 || !p.AllowsName("e.com") {
+		t.Errorf("sets e.com: %v", g)
+	}
+}
+
+func TestPolicyDeny(t *testing.T) {
+	p := mustPolicy(t, `{"rules":[
+		{"host":"api.github.com","methods":["DELETE"],"action":"deny"},
+		{"host":"api.github.com","path":"/graphql","graphql":{"operations":["mutation"]},"action":"deny"},
+		{"host":"blocked.github.com","action":"deny"},
+		{"host":"ssh.github.com","protocol":"tcp","ports":[22],"action":"deny"},
+		{"host":"plain.github.com","protocol":"http","action":"deny"},
+		{"host":"*.github.com"},
+		{"host":"api.github.com","action":"deny"},
+		{"host":"evil.example","action":"deny"},
+		{"host":"*"}
+	]}`)
+	for _, c := range []struct {
+		name string
+		req  Request
+		deny bool
+	}{
+		{"conditional deny", Request{Host: "api.github.com", Method: "DELETE", Path: "/x", Secure: true}, true},
+		{"conditional deny other method", Request{Host: "api.github.com", Method: "GET", Path: "/x", Secure: true}, false},
+		{"graphql mutation", Request{Host: "api.github.com", Method: "POST", Path: "/graphql", Secure: true, GraphQL: gqlBody(`{"query":"mutation { a }"}`)}, true},
+		{"graphql batch with mutation", Request{Host: "api.github.com", Method: "POST", Path: "/graphql", Secure: true, GraphQL: gqlBody(`[{"query":"{ a }"},{"query":"mutation { b }"}]`)}, true},
+		{"graphql invalid", Request{Host: "api.github.com", Method: "POST", Path: "/graphql", Secure: true, GraphQL: gqlBody(`{"query":"mutation {"}`)}, true},
+		{"graphql query", Request{Host: "api.github.com", Method: "POST", Path: "/graphql", Secure: true, GraphQL: gqlBody(`{"query":"{ a }"}`)}, false},
+		{"deny all", Request{Host: "blocked.github.com", Method: "GET", Path: "/", Secure: true}, true},
+		{"tcp deny is not http", Request{Host: "ssh.github.com", Method: "GET", Path: "/", Secure: true}, false},
+		{"http deny over http", Request{Host: "plain.github.com", Method: "GET", Path: "/"}, true},
+		{"http deny over https", Request{Host: "plain.github.com", Method: "GET", Path: "/", Secure: true}, false},
+		{"later deny", Request{Host: "evil.example", Method: "GET", Path: "/"}, true},
+	} {
+		r, ok := p.Match(c.req)
+		if !ok || r.denies() != c.deny {
+			t.Errorf("%s: ok=%v rule=%+v", c.name, ok, r)
+		}
+	}
+	for host, want := range map[string]Mode{
+		"api.github.com":     ModeInspect,
+		"blocked.github.com": ModeDeny,
+		"plain.github.com":   ModeSplice,
+		"ssh.github.com":     ModeSplice,
+		"evil.example":       ModeDeny,
+		"other.example":      ModeSplice,
+	} {
+		if got := p.TLSMode(host); got != want {
+			t.Errorf("%s: mode %v, want %v", host, got, want)
+		}
+	}
+	for name, want := range map[string]bool{
+		"api.github.com":     true,
+		"blocked.github.com": false,
+		"ssh.github.com":     true,
+		"plain.github.com":   true,
+		"evil.example":       false,
+		"other.example":      true,
+	} {
+		if got := p.AllowsName(name); got != want {
+			t.Errorf("AllowsName(%s) = %v", name, got)
+		}
+	}
+	// 先行する許可で後続の全拒否は無効
+	if p.TLSMode("api.github.com") == ModeDeny {
+		t.Error("later deny all applied")
+	}
+	if g := p.NameSets("api.github.com"); !slices.Equal(g, []string{"p0_r6"}) {
+		t.Errorf("sets api.github.com: %v", g)
 	}
 }
 
@@ -269,7 +351,7 @@ func TestPolicyHTTPProtocols(t *testing.T) {
 			t.Errorf("%s: mode %v, want %v", host, got, want)
 		}
 	}
-	if !p.AllowsName("plain.example") || len(p.Grants("tls.example")) != 0 {
+	if !p.AllowsName("plain.example") || len(p.NameSets("tls.example")) != 0 {
 		t.Error("http rules are not network grants")
 	}
 }
@@ -281,11 +363,10 @@ func TestPolicyErrorMessage(t *testing.T) {
 	}
 }
 
-func TestICMPTypeElements(t *testing.T) {
+func TestICMPTypeMatch(t *testing.T) {
 	p := mustPolicy(t, `{"rules":[{"host":"a.com","protocol":"icmp","icmp_types":["timestamp-reply","echo-request","timestamp-request"]}]}`)
-	_, icmp := grantElements(netip.MustParseAddr("192.0.2.1"), p.Grants("a.com"), "")
-	if want := []string{"192.0.2.1 . 8", "192.0.2.1 . 13-14"}; !slices.Equal(icmp, want) {
-		t.Errorf("icmp elements %v, want %v", icmp, want)
+	if got, want := p.Rules[0].nftMatch(), " icmp type { 8, 13-14 }"; got != want {
+		t.Errorf("icmp match %q, want %q", got, want)
 	}
 }
 

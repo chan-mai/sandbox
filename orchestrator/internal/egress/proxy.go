@@ -14,7 +14,6 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"os/exec"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -89,6 +88,7 @@ type Proxy struct {
 
 	mu  sync.Mutex
 	vms map[string]*vmProxy
+	gen uint64
 }
 
 func NewProxy(log *slog.Logger, dnsUpstream string) *Proxy {
@@ -193,13 +193,17 @@ func (p *Proxy) SetPolicy(id string, pol *Policy) error {
 	if !ok {
 		return fmt.Errorf("vm %s is not registered", id)
 	}
-	v.policy.Store(pol)
-	// 旧ポリシの許可を破棄, 確立済み接続は維持
+	// 旧ポリシの宛先を破棄, 確立済み接続は維持
+	if pol != nil {
+		p.gen++
+		pol.gen = p.gen
+	}
 	if v.net.Netns != "" {
-		if err := p.nft(v.net.Netns, resetScript(pol)); err != nil {
-			p.log.Error("reset egress allow sets", "vm", id, "err", err)
+		if err := p.nft(v.net.Netns, resetScript(v.policy.Load(), pol)); err != nil {
+			p.log.Error("reset egress policy chain", "vm", id, "err", err)
 		}
 	}
+	v.policy.Store(pol)
 	return nil
 }
 
@@ -541,6 +545,10 @@ func (v *vmProxy) serve(w http.ResponseWriter, r *http.Request, scheme, sni stri
 		reject(http.StatusForbidden, "no matching rule")
 		return
 	}
+	if rule.denies() {
+		reject(http.StatusForbidden, "denied by rule")
+		return
+	}
 	if rule.Credential != "" {
 		cred, _ := pol.Credential(rule.Credential)
 		r.Header.Set(cred.Header, cred.Value)
@@ -639,12 +647,12 @@ func (v *vmProxy) resolve(msg []byte, network string) []byte {
 		out, _ := dnsErrorResponse(q, dnsmessage.RCodeServerFailure)
 		return out
 	}
-	if grants := pol.Grants(name); len(grants) > 0 {
+	if sets := pol.NameSets(name); len(sets) > 0 {
 		addrs, _ := parseDNSAddrs(resp)
 		addrs = filterPublic(addrs)
 		if len(addrs) > 0 {
-			if err := v.p.allow(v.net.Netns, addrs, grants); err != nil {
-				v.p.log.Error("allow destinations", "vm", v.id, "err", err)
+			if err := v.p.learn(v.net.Netns, addrs, sets); err != nil {
+				v.p.log.Error("register destinations", "vm", v.id, "err", err)
 			}
 		}
 	}
@@ -695,100 +703,68 @@ func (p *Proxy) forwardDNS(msg []byte, network string) ([]byte, error) {
 
 // network.goのnftables定義と一致
 const (
-	NetnsTable   = "sandbox"
-	L4AllowSet   = "l4_allow"
-	ICMPAllowSet = "icmp_allow"
-	// *, IPv4アドレス, CIDRの規則
-	StaticChain = "static"
+	NetnsTable = "sandbox"
+	// 規則順の判定
+	PolicyChain = "policy_rules"
 	// 監査ログ記録後に許可
 	AllowedChain = "allowed"
+	// 監査ログ記録後に拒否
+	RuleDeniedChain = "rule_denied"
 )
 
-// 区間セットは重複不可のため結合
-func grantElements(addr netip.Addr, grants []Grant, timeout string) (l4, icmp []string) {
-	ranges := map[string][]PortRange{}
-	for _, g := range grants {
-		ranges[g.Protocol] = append(ranges[g.Protocol], g.Ports...)
-	}
-	for _, proto := range []string{ProtoTCP, ProtoUDP} {
-		for _, pr := range mergeRanges(ranges[proto]) {
-			l4 = append(l4, fmt.Sprintf("%s . %s . %s%s", addr, proto, pr, timeout))
+// 旧ポリシのセットを削除, 規則順にチェインへ登録
+func resetScript(old, pol *Policy) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "flush chain ip %s %s\n", NetnsTable, PolicyChain)
+	if old != nil {
+		for i := range old.Rules {
+			if _, static := old.Rules[i].staticPrefix(); old.Rules[i].filtered() && !static {
+				fmt.Fprintf(&b, "destroy set ip %s %s\n", NetnsTable, old.setName(i))
+			}
 		}
 	}
-	for _, pr := range mergeRanges(ranges[ProtoICMP]) {
-		icmp = append(icmp, fmt.Sprintf("%s . %s%s", addr, pr, timeout))
-	}
-	return l4, icmp
-}
-
-func mergeRanges(in []PortRange) []PortRange {
-	rs := slices.Clone(in)
-	slices.SortFunc(rs, func(a, b PortRange) int { return a.Lo - b.Lo })
-	var out []PortRange
-	for _, r := range rs {
-		if n := len(out); n > 0 && r.Lo <= out[n-1].Hi+1 {
-			out[n-1].Hi = max(out[n-1].Hi, r.Hi)
-			continue
-		}
-		out = append(out, r)
-	}
-	return out
-}
-
-func elementScript(l4, icmp []string) string {
-	var b strings.Builder
-	if len(l4) > 0 {
-		fmt.Fprintf(&b, "add element ip %s %s { %s }\n", NetnsTable, L4AllowSet, strings.Join(l4, ", "))
-	}
-	if len(icmp) > 0 {
-		fmt.Fprintf(&b, "add element ip %s %s { %s }\n", NetnsTable, ICMPAllowSet, strings.Join(icmp, ", "))
-	}
-	return b.String()
-}
-
-// セットを空にし静的な宛先をチェインへ登録, セットは包含する区間を追加不可
-func resetScript(pol *Policy) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "flush set ip %[1]s %[2]s\nflush set ip %[1]s %[3]s\nflush chain ip %[1]s %[4]s\n", NetnsTable, L4AllowSet, ICMPAllowSet, StaticChain)
 	if pol == nil {
 		return b.String()
 	}
-	for _, g := range pol.StaticGrants() {
-		var vals []string
-		for _, pr := range mergeRanges(g.Ports) {
-			vals = append(vals, pr.String())
+	for i := range pol.Rules {
+		r := &pol.Rules[i]
+		if !r.filtered() {
+			continue
 		}
-		match := fmt.Sprintf("meta l4proto %s th dport", g.Protocol)
-		if g.Protocol == ProtoICMP {
-			match = "icmp type"
+		verdict := AllowedChain
+		if r.denies() {
+			verdict = RuleDeniedChain
 		}
-		fmt.Fprintf(&b, "add rule ip %s %s ip daddr %s %s { %s } goto %s\n", NetnsTable, StaticChain, g.Prefix, match, strings.Join(vals, ", "), AllowedChain)
+		dst := "@" + pol.setName(i)
+		if pfx, static := r.staticPrefix(); static {
+			dst = pfx.String()
+		} else {
+			// プロキシ再起動後の同名セット初期化
+			fmt.Fprintf(&b, "add set ip %[1]s %[2]s { type ipv4_addr; flags timeout; }\nflush set ip %[1]s %[2]s\n", NetnsTable, pol.setName(i))
+		}
+		fmt.Fprintf(&b, "add rule ip %s %s ip daddr %s%s goto %s\n", NetnsTable, PolicyChain, dst, r.nftMatch(), verdict)
 	}
 	return b.String()
 }
 
 // 既存要素は削除後に追加し期限更新
-func (p *Proxy) allow(netns string, addrs []dnsAddr, grants []Grant) error {
-	var l4, icmp []string
+func (p *Proxy) learn(netns string, addrs []dnsAddr, sets []string) error {
+	var els, keys []string
 	for _, a := range addrs {
 		ttl := max(a.TTL, minAllowTTL)
-		x, y := grantElements(a.Addr, grants, fmt.Sprintf(" timeout %ds", int(ttl.Seconds())))
-		l4, icmp = append(l4, x...), append(icmp, y...)
+		els = append(els, fmt.Sprintf("%s timeout %ds", a.Addr, int(ttl.Seconds())))
+		keys = append(keys, a.Addr.String())
 	}
-	add := elementScript(l4, icmp)
-	var refresh strings.Builder
-	for _, set := range []struct {
-		name string
-		els  []string
-	}{{L4AllowSet, l4}, {ICMPAllowSet, icmp}} {
-		for _, el := range set.els {
-			el, _, _ = strings.Cut(el, " timeout ")
-			fmt.Fprintf(&refresh, "destroy element ip %s %s { %s }\n", NetnsTable, set.name, el)
+	var add, refresh strings.Builder
+	for _, s := range sets {
+		fmt.Fprintf(&add, "add element ip %s %s { %s }\n", NetnsTable, s, strings.Join(els, ", "))
+		for _, k := range keys {
+			fmt.Fprintf(&refresh, "destroy element ip %s %s { %s }\n", NetnsTable, s, k)
 		}
 	}
-	err := p.nft(netns, refresh.String()+add)
+	err := p.nft(netns, refresh.String()+add.String())
 	if err != nil {
-		err = p.nft(netns, add)
+		err = p.nft(netns, add.String())
 	}
 	return err
 }

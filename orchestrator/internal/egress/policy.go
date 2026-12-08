@@ -26,6 +26,9 @@ const (
 type Policy struct {
 	Rules       []Rule                `json:"rules"`
 	Credentials map[string]Credential `json:"credentials,omitempty"`
+
+	// nftablesのセット名の世代
+	gen uint64
 }
 
 type Rule struct {
@@ -42,7 +45,14 @@ type Rule struct {
 	Ports []PortRange `json:"ports,omitempty"`
 	// icmpのみ, 省略時は全タイプ
 	ICMPTypes []string `json:"icmp_types,omitempty"`
+	// 省略時はallow
+	Action string `json:"action,omitempty"`
 }
+
+const (
+	ActionAllow = "allow"
+	ActionDeny  = "deny"
+)
 
 const (
 	ProtoHTTP  = "http"
@@ -112,13 +122,6 @@ func (r *PortRange) UnmarshalJSON(b []byte) error {
 	}
 	r.Lo, r.Hi = a, b2
 	return nil
-}
-
-// DNS応答のアドレスへ許可する通信
-type Grant struct {
-	Protocol string
-	// tcp, udpはポート, icmpはタイプ
-	Ports []PortRange
 }
 
 type GraphQL struct {
@@ -203,6 +206,12 @@ func (p *Policy) normalizeRule(r *Rule) error {
 		return err
 	}
 	r.Host = host
+	switch {
+	case r.Action != "" && r.Action != ActionAllow && r.Action != ActionDeny:
+		return invalid("unknown action %q, use allow or deny", r.Action)
+	case r.denies() && r.Credential != "":
+		return invalid("action deny cannot have credential")
+	}
 	if r.Protocol == "" && len(r.Ports) > 0 {
 		r.Protocol = ProtoTCP
 	}
@@ -337,13 +346,27 @@ func normalizeNetworkRule(r *Rule) error {
 	return nil
 }
 
-// egressプロキシを経ずnftablesで許可
+// egressプロキシを経ずnftablesで判定
 func (r *Rule) network() bool {
 	return r.Protocol == ProtoTCP || r.Protocol == ProtoUDP || r.Protocol == ProtoICMP
 }
 
 func (r *Rule) inspects() bool {
 	return len(r.Methods) > 0 || r.Path != "" || r.GraphQL != nil || r.Credential != ""
+}
+
+func (r *Rule) denies() bool {
+	return r.Action == ActionDeny
+}
+
+// 全プロトコルの拒否
+func (r *Rule) blocksAll() bool {
+	return r.denies() && r.Protocol == "" && !r.inspects()
+}
+
+// nftablesのチェインへ登録する規則
+func (r *Rule) filtered() bool {
+	return r.network() || r.blocksAll()
 }
 
 func (p *Policy) TLSMode(host string) Mode {
@@ -356,38 +379,45 @@ func (p *Policy) TLSMode(host string) Mode {
 		if r.inspects() {
 			return ModeInspect
 		}
+		if r.denies() {
+			return mode
+		}
 		mode = ModeSplice
 	}
 	return mode
 }
 
+// 先頭から最初に一致した規則で判定, 条件付き拒否は対象外
 func (p *Policy) AllowsName(name string) bool {
-	return slices.ContainsFunc(p.Rules, func(r Rule) bool { return hostMatch(r.Host, name) })
+	for i := range p.Rules {
+		r := &p.Rules[i]
+		if !hostMatch(r.Host, name) {
+			continue
+		}
+		if r.blocksAll() {
+			return false
+		}
+		if !r.denies() {
+			return true
+		}
+	}
+	return false
 }
 
-func (p *Policy) Grants(name string) []Grant {
-	var out []Grant
-	for _, r := range p.Rules {
-		if _, static := r.staticPrefix(); r.network() && !static && hostMatch(r.Host, name) {
-			out = append(out, r.grant())
+// DNS応答のアドレスを登録するセット
+func (p *Policy) NameSets(name string) []string {
+	var out []string
+	for i := range p.Rules {
+		r := &p.Rules[i]
+		if _, static := r.staticPrefix(); r.filtered() && !static && hostMatch(r.Host, name) {
+			out = append(out, p.setName(i))
 		}
 	}
 	return out
 }
 
-func (r *Rule) grant() Grant {
-	if r.Protocol != ProtoICMP {
-		return Grant{Protocol: r.Protocol, Ports: r.Ports}
-	}
-	if len(r.ICMPTypes) == 0 {
-		return Grant{Protocol: ProtoICMP, Ports: []PortRange{{0, 255}}}
-	}
-	g := Grant{Protocol: ProtoICMP}
-	for _, t := range r.ICMPTypes {
-		n := icmpTypes[t]
-		g.Ports = append(g.Ports, PortRange{n, n})
-	}
-	return g
+func (p *Policy) setName(i int) string {
+	return fmt.Sprintf("p%d_r%d", p.gen, i)
 }
 
 // *, IPv4アドレス, CIDRの宛先
@@ -402,19 +432,43 @@ func (r *Rule) staticPrefix() (netip.Prefix, bool) {
 	return pfx, err == nil
 }
 
-type StaticGrant struct {
-	Prefix netip.Prefix
-	Grant
+// nftablesのプロトコル, ポート条件
+func (r *Rule) nftMatch() string {
+	var ranges []PortRange
+	switch r.Protocol {
+	case ProtoTCP, ProtoUDP:
+		ranges = r.Ports
+	case ProtoICMP:
+		if len(r.ICMPTypes) == 0 {
+			return " meta l4proto icmp"
+		}
+		for _, t := range r.ICMPTypes {
+			ranges = append(ranges, PortRange{icmpTypes[t], icmpTypes[t]})
+		}
+	default:
+		return ""
+	}
+	var vals []string
+	for _, pr := range mergeRanges(ranges) {
+		vals = append(vals, pr.String())
+	}
+	if r.Protocol == ProtoICMP {
+		return fmt.Sprintf(" icmp type { %s }", strings.Join(vals, ", "))
+	}
+	return fmt.Sprintf(" meta l4proto %s th dport { %s }", r.Protocol, strings.Join(vals, ", "))
 }
 
-// DNSを経ず許可する宛先, 規則順
-func (p *Policy) StaticGrants() []StaticGrant {
-	var out []StaticGrant
-	for i := range p.Rules {
-		r := &p.Rules[i]
-		if pfx, ok := r.staticPrefix(); ok && r.network() {
-			out = append(out, StaticGrant{pfx, r.grant()})
+// 区間セットは重複不可のため結合
+func mergeRanges(in []PortRange) []PortRange {
+	rs := slices.Clone(in)
+	slices.SortFunc(rs, func(a, b PortRange) int { return a.Lo - b.Lo })
+	var out []PortRange
+	for _, r := range rs {
+		if n := len(out); n > 0 && r.Lo <= out[n-1].Hi+1 {
+			out[n-1].Hi = max(out[n-1].Hi, r.Hi)
+			continue
 		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -429,7 +483,7 @@ type Request struct {
 	GraphQL func() ([]Operation, error)
 }
 
-// 先頭から最初に一致した規則
+// 先頭から最初に一致した規則, 拒否の規則を含む
 func (p *Policy) Match(req Request) (*Rule, bool) {
 	var ops []Operation
 	var opsErr error
@@ -460,7 +514,10 @@ func (p *Policy) Match(req Request) (*Rule, bool) {
 					ops, opsErr = req.GraphQL()
 				}
 			}
-			if opsErr != nil || !r.GraphQL.allows(ops) {
+			// 拒否は解析失敗時, 一部操作の一致時に適用
+			switch {
+			case r.denies() && (opsErr != nil || r.GraphQL.matchesAny(ops)):
+			case opsErr != nil || r.denies() || !r.GraphQL.allows(ops):
 				continue
 			}
 		}
@@ -492,6 +549,10 @@ func (g *GraphQL) allows(ops []Operation) bool {
 		}
 	}
 	return true
+}
+
+func (g *GraphQL) matchesAny(ops []Operation) bool {
+	return slices.ContainsFunc(ops, func(op Operation) bool { return g.allows([]Operation{op}) })
 }
 
 func pathMatch(pattern, p string) bool {

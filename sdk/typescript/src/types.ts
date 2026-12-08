@@ -64,6 +64,9 @@ export type EgressRule = {
 	ports?: (number | string)[];
 	// icmpのみ, 省略時は全タイプ
 	icmp_types?: ICMPType[];
+	// 省略時allow, denyはcredential不可
+	// protocol, methods, path, graphqlのないdenyは全プロトコルと名前解決を拒否
+	action?: 'allow' | 'deny';
 };
 
 export type ICMPType =
@@ -89,7 +92,7 @@ export type EgressCredential = {
 	value?: string;
 };
 
-// 一致する規則のない通信は拒否
+// 先頭から最初に一致した規則を適用, 一致する規則のない通信は拒否
 export type EgressPolicy = {
 	rules: EgressRule[];
 	credentials?: Record<string, EgressCredential>;
