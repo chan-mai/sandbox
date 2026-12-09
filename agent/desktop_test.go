@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"image/png"
 	"net/http"
 	"os"
@@ -265,16 +267,59 @@ func TestScreenshotWaitStable(t *testing.T) {
 			if el < c.min || el > c.max {
 				t.Errorf("elapsed %v, want %v-%v", el, c.min, c.max)
 			}
-			if got := readLog(t, log); !strings.Contains(got[0], "-framerate 10 -video_size 2x1 -i :0 -f rawvideo -pix_fmt rgba -") {
+			if got := readLog(t, log); !strings.Contains(got[0], "-framerate 10 -video_size 2x1 -grab_x 0 -grab_y 0 -i :0 -f rawvideo -pix_fmt rgba -") {
 				t.Errorf("ffmpeg args: %q", got)
 			}
 		})
 	}
 }
 
+func TestScreenshotOptions(t *testing.T) {
+	xdo, _ := fakeCommand(t, `echo "100 50"`)
+	for _, c := range []struct {
+		query, args, contentType string
+		width, height            int
+	}{
+		{"", "-video_size 100x50 -grab_x 0 -grab_y 0 -i :0 -frames:v 1 -f rawvideo", "image/png", 100, 50},
+		{"?format=jpeg&quality=50&width=40", "-video_size 100x50 -grab_x 0 -grab_y 0 -i :0 -vf scale=40:20:flags=area -frames:v 1 -f rawvideo", "image/jpeg", 40, 20},
+		{"?region=10,20,40,30&width=20&format=png", "-video_size 40x30 -grab_x 10 -grab_y 20 -i :0 -vf scale=20:15:flags=area -frames:v 1 -f rawvideo", "image/png", 20, 15},
+		{"?region=60,0,40,50&wait=stable", "-framerate 10 -video_size 40x50 -grab_x 60 -grab_y 0 -i :0 -f rawvideo", "image/png", 40, 50},
+	} {
+		ff, log := fakeCommand(t, fmt.Sprintf(`while :; do head -c %d /dev/zero; sleep 0.05; done`, c.width*c.height*4))
+		ts, _ := newTestServerWith(t, func(cfg *config) {
+			cfg.FFmpeg = ff
+			cfg.Xdotool = xdo
+		})
+		code, body, h := do(t, http.MethodGet, ts.URL+"/desktop/screenshot"+c.query, nil)
+		if code != 200 {
+			t.Errorf("%s: status %d: %s", c.query, code, body)
+			continue
+		}
+		var img image.Image
+		var err error
+		if c.contentType == "image/jpeg" {
+			img, err = jpeg.Decode(bytes.NewReader(body))
+		} else {
+			img, err = png.Decode(bytes.NewReader(body))
+		}
+		if err != nil || h.Get("Content-Type") != c.contentType || img.Bounds() != image.Rect(0, 0, c.width, c.height) {
+			t.Errorf("%s: %s, err %v", c.query, h.Get("Content-Type"), err)
+		}
+		if got := readLog(t, log); !strings.Contains(got[0], c.args) {
+			t.Errorf("%s: ffmpeg args %q, want %q", c.query, got[0], c.args)
+		}
+	}
+}
+
 func TestScreenshotQuery(t *testing.T) {
-	ts, _ := newTestServerWith(t, func(*config) {})
-	for _, q := range []string{"?wait=idle", "?timeout=1s", "?wait=stable&timeout=0s", "?wait=stable&timeout=31s", "?wait=stable&timeout=x"} {
+	xdo, _ := fakeCommand(t, `echo "100 50"`)
+	ts, _ := newTestServerWith(t, func(c *config) { c.Xdotool = xdo })
+	for _, q := range []string{
+		"?wait=idle", "?timeout=1s", "?wait=stable&timeout=0s", "?wait=stable&timeout=31s", "?wait=stable&timeout=x",
+		"?format=gif", "?quality=80", "?format=png&quality=80", "?format=jpeg&quality=0", "?format=jpeg&quality=101",
+		"?width=0", "?width=101", "?region=0,0,50,50&width=51",
+		"?region=1,2,3", "?region=1,2,3,x", "?region=0,0,0,10", "?region=-1,0,10,10", "?region=90,0,11,10", "?region=0,40,10,11",
+	} {
 		if code, body, _ := do(t, http.MethodGet, ts.URL+"/desktop/screenshot"+q, nil); code != 400 {
 			t.Errorf("%s: %d %s", q, code, body)
 		}

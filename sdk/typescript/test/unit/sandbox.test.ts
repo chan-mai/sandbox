@@ -277,6 +277,7 @@ describe('Sandbox', () => {
 		const sb = await Sandbox.create({ client: client() });
 		expect(Array.from(await sb.desktop.screenshot())).toEqual([0x89, 0x50, 0x4e, 0x47]);
 		expect(Array.from(await sb.desktop.screenshot({ stableTimeout: 3000 }))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+		await sb.desktop.screenshot({ region: { x: 10, y: 20, width: 640, height: 360 }, width: 320, format: 'jpeg', quality: 70 });
 		expect(await sb.desktop.screenSize()).toEqual({ width: 1920, height: 1080 });
 		await sb.desktop.click({ x: 400, y: 200 });
 		await sb.desktop.click({ button: 'right', double: true });
@@ -290,6 +291,7 @@ describe('Sandbox', () => {
 		expect(calls.map(r => `${r.method} ${r.url.replace('/vms/vm-0123abcd/agent', '')} ${r.body}`)).toEqual([
 			'GET /desktop/screenshot ',
 			'GET /desktop/screenshot?wait=stable&timeout=3000ms ',
+			'GET /desktop/screenshot?region=10%2C20%2C640%2C360&width=320&format=jpeg&quality=70 ',
 			'GET /desktop/screen ',
 			'POST /desktop/click {"x":400,"y":200}',
 			'POST /desktop/click {"button":"right","double":true}',

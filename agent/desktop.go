@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -37,6 +39,7 @@ const (
 	// 300ms間無変化
 	stableFrames         = 3
 	defaultStableTimeout = 5 * time.Second
+	defaultJPEGQuality   = 80
 
 	// hoverで変化するUIの反応待ち
 	hoverWait = "0.1"
@@ -85,64 +88,131 @@ func decodeInput(w http.ResponseWriter, r *http.Request, v any) error {
 	return nil
 }
 
+type captureOptions struct {
+	region        image.Rectangle
+	width, height int
+	format        string
+	quality       int
+	stable        bool
+	timeout       time.Duration
+}
+
 func (s *server) screenshot(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	opt, err := s.parseCapture(r.Context(), r.URL.Query())
 	var data []byte
-	var err error
-	switch q.Get("wait") {
-	case "":
-		if q.Has("timeout") {
-			err = errBadRequest("timeout requires wait=stable")
-			break
-		}
-		data, err = s.captureOnce(r.Context())
-	case "stable":
-		timeout := defaultStableTimeout
-		if v := q.Get("timeout"); v != "" {
-			timeout, err = time.ParseDuration(v)
-			if err != nil || timeout <= 0 || timeout > inputTimeout {
-				err = errBadRequest("timeout must be a positive duration up to " + inputTimeout.String())
-				break
-			}
-		}
-		data, err = s.captureStable(r.Context(), timeout)
-	default:
-		err = errBadRequest("wait must be stable")
+	if err == nil {
+		data, err = s.capture(r.Context(), opt)
 	}
 	if err != nil {
 		s.writeError(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Content-Type", "image/"+opt.format)
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Write(data)
 }
 
-func (s *server) captureOnce(ctx context.Context) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, inputTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, s.cfg.FFmpeg, "-nostdin", "-loglevel", "error",
-		"-f", "x11grab", "-i", s.cfg.Display, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("capture screen: %w: %s", err, strings.TrimSpace(stderr.String()))
+func (s *server) parseCapture(ctx context.Context, q url.Values) (captureOptions, error) {
+	opt := captureOptions{format: "png", timeout: inputTimeout}
+	switch q.Get("wait") {
+	case "":
+		if q.Has("timeout") {
+			return opt, errBadRequest("timeout requires wait=stable")
+		}
+	case "stable":
+		opt.stable, opt.timeout = true, defaultStableTimeout
+		if v := q.Get("timeout"); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d <= 0 || d > inputTimeout {
+				return opt, errBadRequest("timeout must be a positive duration up to " + inputTimeout.String())
+			}
+			opt.timeout = d
+		}
+	default:
+		return opt, errBadRequest("wait must be stable")
 	}
-	return stdout.Bytes(), nil
+
+	switch q.Get("format") {
+	case "", "png":
+		if q.Has("quality") {
+			return opt, errBadRequest("quality requires format=jpeg")
+		}
+	case "jpeg":
+		opt.format, opt.quality = "jpeg", defaultJPEGQuality
+		if v := q.Get("quality"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 100 {
+				return opt, errBadRequest("quality must be an integer from 1 to 100")
+			}
+			opt.quality = n
+		}
+	default:
+		return opt, errBadRequest("format must be png or jpeg")
+	}
+
+	var region []int
+	if v := q.Get("region"); v != "" {
+		for _, f := range strings.Split(v, ",") {
+			n, err := strconv.Atoi(f)
+			if err != nil {
+				region = nil
+				break
+			}
+			region = append(region, n)
+		}
+		if len(region) != 4 {
+			return opt, errBadRequest("region must be x,y,width,height")
+		}
+	}
+	width := 0
+	if v := q.Get("width"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return opt, errBadRequest("width must be a positive integer")
+		}
+		width = n
+	}
+
+	sw, sh, err := s.displayGeometry(ctx)
+	if err != nil {
+		return opt, err
+	}
+	opt.region = image.Rect(0, 0, sw, sh)
+	if region != nil {
+		opt.region = image.Rect(region[0], region[1], region[0]+region[2], region[1]+region[3])
+		if region[2] < 1 || region[3] < 1 || !opt.region.In(image.Rect(0, 0, sw, sh)) {
+			return opt, errBadRequest(fmt.Sprintf("region must be within the %dx%d screen", sw, sh))
+		}
+	}
+	opt.width, opt.height = opt.region.Dx(), opt.region.Dy()
+	if width != 0 {
+		if width > opt.width {
+			return opt, errBadRequest("width must not exceed the captured width " + strconv.Itoa(opt.width))
+		}
+		opt.height = max(1, int(math.Round(float64(opt.height)*float64(width)/float64(opt.width))))
+		opt.width = width
+	}
+	return opt, nil
 }
 
-// stableFrames連続無変化時のフレーム, timeout時は最新フレーム
-func (s *server) captureStable(ctx context.Context, timeout time.Duration) ([]byte, error) {
-	width, height, err := s.displayGeometry(ctx)
-	if err != nil {
-		return nil, err
-	}
-	capCtx, cancel := context.WithTimeout(ctx, timeout)
+// stable時はstableFrames連続無変化時のフレーム, timeout時は最新フレーム
+func (s *server) capture(ctx context.Context, opt captureOptions) ([]byte, error) {
+	capCtx, cancel := context.WithTimeout(ctx, opt.timeout)
 	defer cancel()
-	cmd := exec.CommandContext(capCtx, s.cfg.FFmpeg, "-nostdin", "-loglevel", "error",
-		"-f", "x11grab", "-framerate", strconv.Itoa(stableFramerate), "-video_size", fmt.Sprintf("%dx%d", width, height),
-		"-i", s.cfg.Display, "-f", "rawvideo", "-pix_fmt", "rgba", "-")
+	// 既定probesize(5MB)分のフレーム待ち回避
+	args := []string{"-nostdin", "-loglevel", "error", "-probesize", "32", "-f", "x11grab"}
+	if opt.stable {
+		args = append(args, "-framerate", strconv.Itoa(stableFramerate))
+	}
+	args = append(args, "-video_size", fmt.Sprintf("%dx%d", opt.region.Dx(), opt.region.Dy()),
+		"-grab_x", strconv.Itoa(opt.region.Min.X), "-grab_y", strconv.Itoa(opt.region.Min.Y), "-i", s.cfg.Display)
+	if opt.width != opt.region.Dx() || opt.height != opt.region.Dy() {
+		args = append(args, "-vf", fmt.Sprintf("scale=%d:%d:flags=area", opt.width, opt.height))
+	}
+	if !opt.stable {
+		args = append(args, "-frames:v", "1")
+	}
+	cmd := exec.CommandContext(capCtx, s.cfg.FFmpeg, append(args, "-f", "rawvideo", "-pix_fmt", "rgba", "-")...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = time.Second
@@ -156,7 +226,8 @@ func (s *server) captureStable(ctx context.Context, timeout time.Duration) ([]by
 	defer cmd.Wait()
 	defer cancel()
 
-	cur, next := make([]byte, width*height*4), make([]byte, width*height*4)
+	size := opt.width * opt.height * 4
+	cur, next := make([]byte, size), make([]byte, size)
 	frames, same := 0, 0
 	for {
 		if _, err := io.ReadFull(stdout, next); err != nil {
@@ -164,7 +235,7 @@ func (s *server) captureStable(ctx context.Context, timeout time.Duration) ([]by
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if frames > 0 && capCtx.Err() != nil {
+			if opt.stable && frames > 0 && capCtx.Err() != nil {
 				break
 			}
 			cancel()
@@ -178,13 +249,19 @@ func (s *server) captureStable(ctx context.Context, timeout time.Duration) ([]by
 		}
 		cur, next = next, cur
 		frames++
-		if same >= stableFrames {
+		if !opt.stable || same >= stableFrames {
 			break
 		}
 	}
+
 	var buf bytes.Buffer
-	img := &image.RGBA{Pix: cur, Stride: width * 4, Rect: image.Rect(0, 0, width, height)}
-	if err := png.Encode(&buf, img); err != nil {
+	img := &image.RGBA{Pix: cur, Stride: opt.width * 4, Rect: image.Rect(0, 0, opt.width, opt.height)}
+	if opt.format == "jpeg" {
+		err = jpeg.Encode(&buf, img, &jpeg.Options{Quality: opt.quality})
+	} else {
+		err = png.Encode(&buf, img)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("encode screenshot: %w", err)
 	}
 	return buf.Bytes(), nil

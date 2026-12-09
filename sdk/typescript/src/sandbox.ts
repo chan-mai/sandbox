@@ -433,7 +433,19 @@ export class SandboxDesktop {
 
 	// PNG
 	async screenshot(opts: ScreenshotOptions = {}): Promise<Uint8Array> {
-		const query = opts.stableTimeout === undefined ? '' : `?wait=stable&timeout=${opts.stableTimeout}ms`;
+		const params = new URLSearchParams();
+		if (opts.stableTimeout !== undefined) {
+			params.set('wait', 'stable');
+			params.set('timeout', `${opts.stableTimeout}ms`);
+		}
+		if (opts.region) {
+			const { x, y, width, height } = opts.region;
+			params.set('region', `${x},${y},${width},${height}`);
+		}
+		if (opts.width !== undefined) params.set('width', String(opts.width));
+		if (opts.format) params.set('format', opts.format);
+		if (opts.quality !== undefined) params.set('quality', String(opts.quality));
+		const query = params.size ? `?${params}` : '';
 		const res = await this.#sb.agentRaw('GET', '/desktop/screenshot' + query);
 		return new Uint8Array(await res.arrayBuffer());
 	}

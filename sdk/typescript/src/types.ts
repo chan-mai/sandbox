@@ -218,8 +218,15 @@ export type DragOptions = {
 };
 
 export type ScreenshotOptions = {
-	// ミリ秒, 指定時は画面静止まで最長この時間待機, 上限30秒
+	// ミリ秒, 指定時画面静止までの最長時間, 上限30秒
 	stableTimeout?: number;
+	// 画面座標, 省略時全画面
+	region?: { x: number; y: number; width: number; height: number };
+	// 縦横比維持で縮小, 切出し範囲の幅以下
+	width?: number;
+	format?: 'png' | 'jpeg';
+	// 1-100, jpegのみ, 省略時80
+	quality?: number;
 };
 
 export type ScreenSize = {
