@@ -31,6 +31,8 @@
 | POST | `/v1/vms/{id}/snapshots` | スナップショットの作成 |
 | PUT | `/v1/vms/{id}/egress` | egressポリシの置換 |
 | PUT | `/v1/vms/{id}/egress-policy` | 保存済みポリシまたはプリセットのattach |
+| PUT | `/v1/vms/{id}/env` | 環境変数の置換 |
+| PATCH | `/v1/vms/{id}/env` | 指定したキーの環境変数の更新 |
 | GET | `/v1/vms/{id}/egress/logs` | egressの監査ログの取得 |
 | GET | `/v1/egress-policies` | プリセットと保存済みポリシの一覧取得 |
 | POST | `/v1/egress-policies` | 保存済みポリシの作成 |
@@ -50,12 +52,21 @@
 | GET | `/v1/admin/nodes` | ノードの一覧取得(`admin`ロール) |
 | (各種) | `/v1/admin/nodes...` | ノードの追加, 削除, 参加トークンの再発行(`admin`ロール, WebUIのセッションに限定) |
 
-- `POST /v1/vms`: リクエストボディに`name`, `vcpus`, `memory_mib`, `idle_timeout`, `egress`(egressポリシ), `egress_policy`(ポリシID)を指定できます。
+- `POST /v1/vms`: リクエストボディに`name`, `vcpus`, `memory_mib`, `idle_timeout`, `egress`(egressポリシ), `egress_policy`(ポリシID), `env`(環境変数, キーと値が文字列のオブジェクト)を指定できます。
   `egress`と`egress_policy`を同時に指定した場合の応答は`400`です。
   クエリパラメータ`wait=ready`を付けると、VMの起動完了まで待機してから応答します。
   `timeout`で待機時間の上限を指定できます。
 - `PATCH /v1/vms/{id}`: リクエストボディの`name`(必須, 制約は`POST /v1/vms`と同じ)に新しい名前を指定します。空文字を指定すると名前を削除します。
 - `PUT /v1/vms/{id}/egress`: リクエストボディにegressポリシのJSONまたは`null`を指定します。ポリシ全体が指定した内容に置き換えられます。成功時の応答は`204`です。不正なポリシを指定した場合の応答は`400`です。
+- `PUT /v1/vms/{id}/env`, `PATCH /v1/vms/{id}/env`: リクエストボディに`{"env": {"KEY": "value"}}`の形式で環境変数を指定します。
+  `env`は必須です。
+  `PUT`では環境変数全体が指定した内容に置き換えられます。
+  `PATCH`では指定したキーに限定して環境変数が更新されます。
+  `PATCH`で値に`null`を指定したキーは削除されます。
+  成功時の応答は`200`です。
+  応答には更新後のVM情報が含まれます。
+  環境変数に対応していない古いイメージのVMに対する応答は`409`です。
+  `/v1/admin/vms/{id}/env`でも同じ操作を行えます。
 - `GET /v1/vms/{id}/egress/logs`: クエリパラメータ`limit`(1〜1000, 既定: `100`)で取得件数を指定します。応答には新しいものから`limit`件のエントリが古い順に含まれます。
 - `PUT /v1/vms/{id}/egress-policy`: リクエストボディの`policy_id`(必須)にポリシIDを指定します。
   指定できるポリシはVM所有者の保存済みポリシとプリセットに限定されます。
@@ -74,11 +85,41 @@
 - ポリシ一覧の各要素には`id`, `name`, `owner`, `preset`(プリセットでは`true`), `policy`(Deny allでは`null`), `vms`(attach中のVMのID), `created_at`, `updated_at`が含まれます。
 - `POST /v1/snapshots/{id}/restore`: リクエストボディに`egress`(egressポリシ)または`egress_policy`(ポリシID)を指定できます。
   `egress`と`egress_policy`を同時に指定した場合の応答は`400`です。
+  リクエストボディに`env`(環境変数, キーと値が文字列のオブジェクト)を指定できます。
 - `POST /v1/vms/{id}/access`: クエリパラメータ`ttl`で有効期限(既定: `1h`, 最大: `24h`), `scopes`で付与するスコープ(カンマ区切り, 省略時は全スコープ)を指定できます。レスポンスには`token`, `expires_at`, `scopes`に加え、付与されたスコープに応じた`desktop_url`, `cdp_url`, `agent_url`が含まれます。
 - レスポンスの`node`フィールド: VMとスナップショットのレスポンスには配置先のノード名を示す`node`が含まれます。
 - レスポンスの`egress_policy`フィールド: VMのレスポンスにはattach中のポリシIDを示す`egress_policy`が含まれます。
+- レスポンスの`env_keys`フィールド: VMのレスポンスには環境変数のキーの一覧(昇順)を示す`env_keys`が含まれます。
+  環境変数の値はゲスト内に限定して保存されます。
+  APIの応答には環境変数の値が含まれません。
 
 egressポリシの形式, 保存済みポリシ, 制御の仕様は[egress制御](egress.md)を参照してください。
+
+## 環境変数
+
+VM単位で設定した環境変数は`exec`, `process`, PTY, デスクトップセッション(Xfce, Chromium)のプロセスに設定されます。
+`exec`, `process`のリクエストで個別に指定した`env`はVM単位の環境変数より優先されます。
+
+スナップショットに環境変数は引き継がれません。
+スナップショットから復元したVMには、`POST /v1/snapshots/{id}/restore`の`env`で指定した環境変数に限定して設定されます。
+`env`を省略した場合、復元したVMに環境変数は設定されません。
+
+VMの作成時と復元時は、環境変数を設定した後にデスクトップセッション(Xfce, Chromium)を再起動して環境変数を反映します。
+環境変数の値が変わらない場合、デスクトップセッションは再起動されません。
+`PUT`, `PATCH`による更新ではデスクトップセッションが再起動されません。
+このため、更新後の環境変数は実行中のデスクトップアプリに反映されません。
+更新後の環境変数は以後に起動したプロセスに反映されます。
+VMを停止してから再度起動した場合(コールドブート)も環境変数は維持されます。
+コールドブートでは起動時に環境変数がデスクトップセッションへ再設定されます。
+休止中または停止中のVMに対する`PUT`, `PATCH`では、VMを起動してから環境変数を適用します。
+
+| 対象 | 制約 |
+| --- | --- |
+| キー | `^[A-Za-z_][A-Za-z0-9_]*$`に一致する128バイト以内の文字列 |
+| 指定できないキー | `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `DISPLAY`, `XAUTHORITY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` |
+| 値 | タブと改行以外の制御文字を含まない32KiB以内のUTF-8文字列 |
+| 個数 | 最大128個 |
+| 合計サイズ | キーと値の合計で256KiB以内 |
 
 ## アクセストークンのスコープ
 

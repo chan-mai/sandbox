@@ -1,9 +1,11 @@
-{ pkgs, ... }:
+{ config, pkgs, ... }:
 let
   agent = pkgs.callPackage ../pkgs/sandbox-agent { };
   # orchestratorのsandbox.AgentPortと一致
   port = 10001;
   socket = "/run/sandbox-agent/agent.sock";
+  # VM単位の環境変数の反映先
+  desktopUnits = "${config.sandbox.desktopUser}:xfce-session.service,${config.users.users.browser.name}:chromium.service";
 in
 {
   # ゲスト内TCP非公開, Webページからの要求防止
@@ -11,7 +13,7 @@ in
     description = "Sandbox guest agent";
     wantedBy = [ "multi-user.target" ];
     serviceConfig = {
-      ExecStart = "${agent}/bin/sandbox-agent -listen ${socket} -shell ${pkgs.bashInteractive}/bin/bash -xdotool ${pkgs.xdotool}/bin/xdotool -ffmpeg ${pkgs.ffmpeg-full}/bin/ffmpeg -xclip ${pkgs.xclip}/bin/xclip";
+      ExecStart = "${agent}/bin/sandbox-agent -listen ${socket} -shell ${pkgs.bashInteractive}/bin/bash -xdotool ${pkgs.xdotool}/bin/xdotool -ffmpeg ${pkgs.ffmpeg-full}/bin/ffmpeg -xclip ${pkgs.xclip}/bin/xclip -systemctl ${pkgs.systemd}/bin/systemctl -desktop-units ${desktopUnits}";
       RuntimeDirectory = "sandbox-agent";
       RuntimeDirectoryMode = "0700";
       Restart = "always";

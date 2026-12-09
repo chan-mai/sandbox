@@ -114,6 +114,8 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/snapshots/{id}/restore", s.restoreSnapshot)
 	mux.HandleFunc("PUT /v1/vms/{id}/egress", s.putEgress)
+	mux.HandleFunc("PUT /v1/vms/{id}/env", s.putEnv)
+	mux.HandleFunc("PATCH /v1/vms/{id}/env", s.putEnv)
 	mux.HandleFunc("GET /v1/vms/{id}/egress/logs", s.egressLogs)
 	mux.HandleFunc("POST /v1/egress/validate", s.validateEgress)
 	mux.HandleFunc("GET /v1/egress/csr", s.egressCSR)
@@ -142,13 +144,14 @@ func (s *Server) Handler() http.Handler {
 }
 
 type createRequest struct {
-	VCPUs       *int            `json:"vcpus"`
-	MemoryMiB   *int            `json:"memory_mib"`
-	IdleTimeout *int            `json:"idle_timeout"`
-	Name        string          `json:"name"`
-	Owner       string          `json:"owner"`
-	ID          string          `json:"id"`
-	Egress      json.RawMessage `json:"egress"`
+	VCPUs       *int              `json:"vcpus"`
+	MemoryMiB   *int              `json:"memory_mib"`
+	IdleTimeout *int              `json:"idle_timeout"`
+	Name        string            `json:"name"`
+	Owner       string            `json:"owner"`
+	ID          string            `json:"id"`
+	Egress      json.RawMessage   `json:"egress"`
+	Env         map[string]string `json:"env"`
 }
 
 // 片方のみ指定時は残りに既定値
@@ -162,7 +165,7 @@ func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request) (sandbox.C
 		writeJSON(w, http.StatusBadRequest, errorBody(err.Error()))
 		return sandbox.CreateOptions{}, false
 	}
-	o := sandbox.CreateOptions{IdleTimeout: req.IdleTimeout, Name: req.Name, Owner: req.Owner, ID: req.ID, Egress: pol}
+	o := sandbox.CreateOptions{IdleTimeout: req.IdleTimeout, Name: req.Name, Owner: req.Owner, ID: req.ID, Egress: pol, Env: req.Env}
 	if req.VCPUs != nil || req.MemoryMiB != nil {
 		shape := s.m.DefaultShape()
 		if req.VCPUs != nil {
@@ -200,6 +203,18 @@ func (s *Server) restoreSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.respondVM(w, r, st, http.StatusCreated)
+}
+
+// PUTは置換, PATCHはnullで削除
+func (s *Server) putEnv(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Env map[string]*string `json:"env"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	st, err := s.m.SetEnv(r.Context(), r.PathValue("id"), req.Env, r.Method == http.MethodPut)
+	s.respond(w, http.StatusOK, st, err)
 }
 
 // 空, nullで全通信拒否

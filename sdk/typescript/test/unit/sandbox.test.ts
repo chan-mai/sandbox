@@ -121,6 +121,7 @@ beforeEach(async () => {
 			]);
 		}
 		if (path === '/v1/vms/vm-0123abcd' && req.method === 'PATCH') return json(200, { ...vm, ...JSON.parse(body) });
+		if (path === '/v1/vms/vm-0123abcd/env') return json(200, { ...vm, env_keys: Object.keys(JSON.parse(body).env).sort() });
 		if (path === '/v1/vms/vm-0123abcd') {
 			res.writeHead(204).end();
 			return;
@@ -208,6 +209,19 @@ describe('Sandbox', () => {
 		expect(JSON.parse(requests.at(-1)!.body)).toEqual({ name: 'web' });
 		expect(info.name).toBe('web');
 		expect(sb.info.name).toBe('web');
+	});
+
+	it('環境変数を作成時に送信, 更新でenv_keysを反映', async () => {
+		const sb = await Sandbox.create({ client: client(), env: { API_TOKEN: 'x' } });
+		expect(JSON.parse(requests.at(-1)!.body)).toEqual({ env: { API_TOKEN: 'x' } });
+		await Sandbox.restore('snap-0000000a', { client: client(), env: { A: '1' } });
+		expect(JSON.parse(requests.at(-1)!.body)).toEqual({ env: { A: '1' } });
+		const info = await sb.setEnv({ B: '2', A: '1' });
+		expect(requests.at(-1)).toMatchObject({ method: 'PUT', url: '/v1/vms/vm-0123abcd/env' });
+		expect(info.env_keys).toEqual(['A', 'B']);
+		await sb.updateEnv({ A: null });
+		expect(requests.at(-1)).toMatchObject({ method: 'PATCH', url: '/v1/vms/vm-0123abcd/env', body: '{"env":{"A":null}}' });
+		expect(sb.info.env_keys).toEqual(['A']);
 	});
 
 	it('Agent用アクセストークンを1つ発行して共有', async () => {

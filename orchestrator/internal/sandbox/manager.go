@@ -76,6 +76,8 @@ type VM struct {
 	IdleTimeout *int `json:"idle_timeout,omitempty"`
 	// ベーススナップショット作成用, API非公開
 	BaseBuilder bool `json:"base_builder,omitempty"`
+	// VM単位の環境変数のキー, 値はゲスト内のみ保持
+	EnvKeys []string `json:"env_keys,omitempty"`
 }
 
 type VMStatus struct {
@@ -376,12 +378,19 @@ func (m *Manager) Create(ctx context.Context, o CreateOptions) (VMStatus, error)
 	if o.ID != "" && !validID("vm", o.ID) {
 		return VMStatus{}, fmt.Errorf("invalid vm id %q: %w", o.ID, ErrInvalid)
 	}
+	if err := ValidateEnv(envPointers(o.Env), false); err != nil {
+		return VMStatus{}, err
+	}
 	nv := newVM{id: o.ID, image: m.current.info, shape: shape, idleTimeout: o.IdleTimeout, name: o.Name, owner: o.Owner, egress: o.Egress}
 	m.baseMu.Lock()
 	base := m.bases[shape.String()]
 	m.baseMu.Unlock()
 	if base != "" {
-		return m.restoreFrom(ctx, base, m.current, nv)
+		st, err := m.restoreFrom(ctx, base, m.current, nv)
+		if err != nil || len(o.Env) == 0 {
+			return st, err
+		}
+		return m.finishEnv(ctx, st.ID, o.Env, false)
 	}
 	m.ensureBase(shape)
 	e, err := m.coldCreate(ctx, nv)
@@ -390,7 +399,21 @@ func (m *Manager) Create(ctx context.Context, o CreateOptions) (VMStatus, error)
 	}
 	m.log.Info("vm created", "id", e.vm.ID, "pid", e.vm.PID)
 	go m.ensureGuestCA(e.vm.ID)
+	if len(o.Env) > 0 {
+		return m.finishEnv(ctx, e.vm.ID, o.Env, false)
+	}
 	return m.status(ctx, e, false), nil
+}
+
+// 適用失敗時はVMを削除
+func (m *Manager) finishEnv(ctx context.Context, id string, vars map[string]string, restored bool) (VMStatus, error) {
+	if err := m.initEnv(ctx, id, vars, restored); err != nil {
+		if derr := m.Delete(context.WithoutCancel(ctx), id); derr != nil {
+			m.log.Error("delete vm after environment failure", "vm", id, "err", derr)
+		}
+		return VMStatus{}, err
+	}
+	return m.Get(ctx, id, false)
 }
 
 func (m *Manager) coldCreate(ctx context.Context, nv newVM) (*vmEntry, error) {
@@ -446,6 +469,19 @@ func (m *Manager) Restore(ctx context.Context, snapID string, o CreateOptions) (
 	if o.ID != "" && !validID("vm", o.ID) {
 		return VMStatus{}, fmt.Errorf("invalid vm id %q: %w", o.ID, ErrInvalid)
 	}
+	if err := ValidateEnv(envPointers(o.Env), false); err != nil {
+		return VMStatus{}, err
+	}
+	st, err := m.restoreSnapshot(ctx, snapID, o)
+	if err != nil {
+		return st, err
+	}
+	go m.ensureGuestCA(st.ID)
+	// スナップショット時点の環境変数を破棄
+	return m.finishEnv(ctx, st.ID, o.Env, true)
+}
+
+func (m *Manager) restoreSnapshot(ctx context.Context, snapID string, o CreateOptions) (VMStatus, error) {
 	m.snapMu.RLock()
 	defer m.snapMu.RUnlock()
 	snap, ok := m.snaps[snapID]
@@ -457,11 +493,7 @@ func (m *Manager) Restore(ctx context.Context, snapID string, o CreateOptions) (
 		return VMStatus{}, err
 	}
 	nv := newVM{id: o.ID, snapID: snapID, image: snap.Image, shape: snap.Shape, idleTimeout: o.IdleTimeout, name: o.Name, owner: o.Owner, egress: o.Egress}
-	st, err := m.restoreFrom(ctx, filepath.Join(m.snapsDir(), snapID), gen, nv)
-	if err == nil {
-		go m.ensureGuestCA(st.ID)
-	}
-	return st, err
+	return m.restoreFrom(ctx, filepath.Join(m.snapsDir(), snapID), gen, nv)
 }
 
 type newVM struct {

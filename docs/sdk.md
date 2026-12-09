@@ -64,11 +64,23 @@ try {
 | `desktop.getURL` | デスクトップをWebブラウザで表示するURLの取得(`desktop`スコープ限定のアクセストークンを含む) |
 | `exposePort` | ポートのプレビューURLの発行 |
 | `rename` | VMの名前の変更(空文字の指定で名前を削除, 戻り値は更新後のVM情報) |
+| `setEnv` / `updateEnv` | 環境変数の置換, 指定したキーの環境変数の更新(`updateEnv`では値が`null`のキーを削除, 戻り値は更新後のVM情報) |
 | `updateEgress` | egressポリシの置換(`null`の指定ですべての外向き通信と名前解決を拒否) |
 | `attachEgressPolicy` | 保存済みポリシまたはプリセットのattach(引数にポリシIDを指定) |
 | `EgressPolicies.list` / `get` / `create` / `update` / `delete` | 保存済みポリシの一覧取得, 取得, 作成, 更新, 削除 |
 | `egressLogs` | egressの監査ログの取得(`limit`で件数を指定) |
 | `snapshot` / `hibernate` / `start` / `stop` / `pause` / `resume` / `delete` | スナップショット作成, 休止, 起動, 停止, 一時停止, 再開, 削除 |
+
+`Sandbox.create`と`Sandbox.restore`のオプション`env`(`Record<string, string>`)にVM単位の環境変数を指定できます。
+`setEnv(env)`で環境変数全体を置換できます。
+`updateEnv(env)`で指定したキーに限定して環境変数を更新できます。
+`updateEnv`で値に`null`を指定したキーは削除されます。
+`setEnv`と`updateEnv`の戻り値は更新後のVM情報です。
+環境変数のキーの一覧は`SandboxInfo.env_keys`で取得できます。
+`setEnv`, `updateEnv`による更新ではデスクトップセッションが再起動されません。
+このため、更新後の環境変数は実行中のデスクトップアプリに反映されません。
+更新後の環境変数は以後に起動したプロセスに反映されます。
+制約と反映の仕様は[HTTP API](api.md#環境変数)を参照してください。
 
 ## egress制御
 

@@ -99,6 +99,7 @@ export class Sandbox {
 		if (opts.name !== undefined) body.name = opts.name;
 		if (opts.egress !== undefined) body.egress = opts.egress;
 		if (opts.egressPolicy !== undefined) body.egress_policy = opts.egressPolicy;
+		if (opts.env !== undefined) body.env = opts.env;
 		const info = await client.api<SandboxInfo>('POST', '/v1/vms', body, readyQuery(opts.readyTimeout));
 		return new Sandbox(client, info);
 	}
@@ -110,6 +111,7 @@ export class Sandbox {
 		if (opts.name !== undefined) body.name = opts.name;
 		if (opts.egress !== undefined) body.egress = opts.egress;
 		if (opts.egressPolicy !== undefined) body.egress_policy = opts.egressPolicy;
+		if (opts.env !== undefined) body.env = opts.env;
 		const info = await client.api<SandboxInfo>(
 			'POST',
 			`/v1/snapshots/${encodeURIComponent(snapshotId)}/restore`,
@@ -190,6 +192,18 @@ export class Sandbox {
 	// 空文字で名前削除
 	async rename(name: string): Promise<SandboxInfo> {
 		this.info = await this.client.api<SandboxInfo>('PATCH', this.path(), { name });
+		return this.info;
+	}
+
+	// 全体を置換, 実行中のデスクトップアプリには未反映
+	async setEnv(env: Record<string, string>): Promise<SandboxInfo> {
+		this.info = await this.client.api<SandboxInfo>('PUT', this.path('/env'), { env });
+		return this.info;
+	}
+
+	// 指定キーのみ更新, nullで削除
+	async updateEnv(env: Record<string, string | null>): Promise<SandboxInfo> {
+		this.info = await this.client.api<SandboxInfo>('PATCH', this.path('/env'), { env });
 		return this.info;
 	}
 

@@ -414,6 +414,23 @@ func (c *Cluster) RenameVM(ctx context.Context, id, name string) (VM, error) {
 	return v, nil
 }
 
+func (c *Cluster) UpdateEnv(ctx context.Context, id string, env map[string]*string, replace bool) (VM, error) {
+	nid, err := c.vmNode(id)
+	if err != nil {
+		return VM{}, err
+	}
+	method := http.MethodPatch
+	if replace {
+		method = http.MethodPut
+	}
+	var v VM
+	if err := c.call(ctx, nid, method, "/v1/vms/"+url.PathEscape(id)+"/env", map[string]any{"env": env}, &v); err != nil {
+		return VM{}, c.forgetIfGone(c.vms, id, err)
+	}
+	c.setVM(&v, nid)
+	return v, nil
+}
+
 func (c *Cluster) DeleteVM(ctx context.Context, id string) error {
 	nid, err := c.vmNode(id)
 	if err != nil {

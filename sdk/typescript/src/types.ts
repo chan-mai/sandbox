@@ -33,6 +33,8 @@ export type SandboxInfo = {
 	last_active_at?: string;
 	// attach中のポリシID, egressで直接指定時はcustom
 	egress_policy?: string;
+	// VM単位の環境変数のキー, 値は非公開
+	env_keys?: string[];
 };
 
 export type SnapshotInfo = {
@@ -142,6 +144,8 @@ export type CreateOptions = {
 	egress?: EgressPolicy;
 	// プリセット, 保存済みポリシのID, egressと併用不可
 	egressPolicy?: string;
+	// exec, process, PTY, デスクトップへ設定
+	env?: Record<string, string>;
 };
 
 export type RestoreOptions = {
@@ -151,6 +155,8 @@ export type RestoreOptions = {
 	// スナップショットに未保存, 省略時は全通信拒否
 	egress?: EgressPolicy;
 	egressPolicy?: string;
+	// スナップショットに未保存
+	env?: Record<string, string>;
 };
 
 export type ExecOptions = {

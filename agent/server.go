@@ -26,6 +26,10 @@ type config struct {
 	// 空でHOME配下
 	RecordingsDir string
 	Inhibitors    func(context.Context) ([]inhibitor, error)
+	Systemctl     string
+	DesktopUnits  []desktopUnit
+	// 空でデスクトップへの再設定なし
+	EnvApplied string
 }
 
 type server struct {
@@ -33,6 +37,7 @@ type server struct {
 	log  *slog.Logger
 	desk desktop
 	clip clipboard
+	envs *envStore
 }
 
 func (s *server) handler() http.Handler {
@@ -46,6 +51,8 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /stat", s.stat)
 	mux.HandleFunc("GET /activity", s.activity)
 	mux.HandleFunc("GET /forward", s.forward)
+	mux.HandleFunc("PUT /env", s.putEnv)
+	mux.HandleFunc("PATCH /env", s.putEnv)
 	mux.HandleFunc("GET /desktop/screenshot", s.screenshot)
 	mux.HandleFunc("GET /desktop/screen", s.screen)
 	mux.HandleFunc("POST /desktop/move", s.pointer(pointerRequest.moveArgs))
@@ -62,7 +69,7 @@ func (s *server) handler() http.Handler {
 	return s.logRequests(mux)
 }
 
-// PATHは-lの/etc/profileで再設定
+// PATHは-lの/etc/profileで再設定, 優先順は実行単位, VM単位, 既定値
 func (s *server) env(term string, extra map[string]string) []string {
 	name := "root"
 	if u, err := user.Current(); err == nil {
@@ -78,6 +85,7 @@ func (s *server) env(term string, extra map[string]string) []string {
 		"DISPLAY": s.cfg.Display,
 		"PATH":    os.Getenv("PATH"),
 	}
+	maps.Copy(vars, s.envs.snapshot())
 	maps.Copy(vars, extra)
 	env := make([]string, 0, len(vars))
 	for k, v := range vars {

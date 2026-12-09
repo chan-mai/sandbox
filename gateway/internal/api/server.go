@@ -37,6 +37,7 @@ type Backend interface {
 	Restore(ctx context.Context, snapID string, req cluster.CreateRequest, q url.Values) (cluster.VM, error)
 	VMAction(ctx context.Context, id, action string, q url.Values) (cluster.VM, error)
 	RenameVM(ctx context.Context, id, name string) (cluster.VM, error)
+	UpdateEnv(ctx context.Context, id string, env map[string]*string, replace bool) (cluster.VM, error)
 	UpdateEgress(ctx context.Context, id string, policy json.RawMessage) error
 	EgressLogs(ctx context.Context, id string, limit int) ([]json.RawMessage, error)
 	AttachEgressPolicy(ctx context.Context, vmID, owner, policyID string) error
@@ -164,6 +165,8 @@ func (s *Server) resourceRoutes(mux *http.ServeMux, prefix string, wrap func(htt
 	mux.Handle("POST "+prefix+"/vms/{id}/access", wrap(s.createAccess(admin)))
 	mux.Handle("POST "+prefix+"/vms/{id}/ports/{port}/access", wrap(s.createPortAccess(admin)))
 	mux.Handle("POST "+prefix+"/vms/{id}/snapshots", wrap(s.createSnapshot(admin)))
+	mux.Handle("PUT "+prefix+"/vms/{id}/env", wrap(s.updateEnv(admin, true)))
+	mux.Handle("PATCH "+prefix+"/vms/{id}/env", wrap(s.updateEnv(admin, false)))
 	mux.Handle("PUT "+prefix+"/vms/{id}/egress", wrap(s.updateEgress(admin)))
 	mux.Handle("PUT "+prefix+"/vms/{id}/egress-policy", wrap(s.attachEgressPolicy(admin)))
 	mux.Handle("GET "+prefix+"/vms/{id}/egress/logs", wrap(s.egressLogs(admin)))
@@ -212,6 +215,8 @@ type createRequest struct {
 	Egress json.RawMessage `json:"egress"`
 	// プリセット, 保存済みポリシのID
 	EgressPolicy string `json:"egress_policy"`
+	// 検証はorchestrator
+	Env map[string]string `json:"env"`
 }
 
 func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request) (cluster.CreateRequest, bool) {
@@ -226,7 +231,7 @@ func (s *Server) decodeCreate(w http.ResponseWriter, r *http.Request) (cluster.C
 		s.writeError(w, err)
 		return cluster.CreateRequest{}, false
 	}
-	return cluster.CreateRequest{VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, IdleTimeout: req.IdleTimeout, Name: req.Name, Owner: principalOf(r).User, Egress: req.Egress, EgressPolicy: req.EgressPolicy}, true
+	return cluster.CreateRequest{VCPUs: req.VCPUs, MemoryMiB: req.MemoryMiB, IdleTimeout: req.IdleTimeout, Name: req.Name, Owner: principalOf(r).User, Egress: req.Egress, EgressPolicy: req.EgressPolicy, Env: req.Env}, true
 }
 
 func waitQuery(r *http.Request) url.Values {
@@ -358,6 +363,31 @@ func (s *Server) vmAction(admin bool, action string) http.HandlerFunc {
 			q = waitQuery(r)
 		}
 		vm, err := s.b.VMAction(r.Context(), r.PathValue("id"), action, q)
+		if err != nil {
+			s.writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, vm)
+	}
+}
+
+// replace時は全体を置換, 以外はnullで削除
+func (s *Server) updateEnv(admin, replace bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Env map[string]*string `json:"env"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		if req.Env == nil {
+			writeJSON(w, http.StatusBadRequest, errorBody("env is required"))
+			return
+		}
+		if _, ok := s.lookupVM(w, r, admin, false); !ok {
+			return
+		}
+		vm, err := s.b.UpdateEnv(r.Context(), r.PathValue("id"), req.Env, replace)
 		if err != nil {
 			s.writeError(w, err)
 			return

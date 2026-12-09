@@ -52,7 +52,8 @@ func newTestServerFull(t *testing.T, configure func(*config)) (*httptest.Server,
 				return []inhibitor{{Who: "test", Why: "job", PID: 1}}, nil
 			},
 		},
-		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		envs: &envStore{path: filepath.Join(t.TempDir(), "env.json"), vars: map[string]string{}},
 	}
 	configure(&s.cfg)
 	ts := httptest.NewServer(s.handler())

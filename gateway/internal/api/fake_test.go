@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,28 @@ func (f *fakeBackend) VMAction(_ context.Context, id, action string, _ url.Value
 func (f *fakeBackend) RenameVM(_ context.Context, id, name string) (cluster.VM, error) {
 	v := f.vms[id]
 	v.Name = name
+	f.vms[id] = v
+	return v, nil
+}
+
+func (f *fakeBackend) UpdateEnv(_ context.Context, id string, env map[string]*string, replace bool) (cluster.VM, error) {
+	v := f.vms[id]
+	keys := map[string]bool{}
+	if !replace {
+		for _, k := range v.EnvKeys {
+			keys[k] = true
+		}
+	}
+	for k, val := range env {
+		keys[k] = val != nil
+	}
+	v.EnvKeys = nil
+	for k, ok := range keys {
+		if ok {
+			v.EnvKeys = append(v.EnvKeys, k)
+		}
+	}
+	slices.Sort(v.EnvKeys)
 	f.vms[id] = v
 	return v, nil
 }
@@ -335,5 +358,36 @@ func TestRenameFollowsAllNodes(t *testing.T) {
 	s.Handler().ServeHTTP(w, r)
 	if w.Code != 200 || len(fb.renamed) != 1 || fb.renamed[0] != [2]string{"bob", "bobby"} {
 		t.Errorf("rename: %d %v", w.Code, fb.renamed)
+	}
+}
+
+func TestUpdateEnv(t *testing.T) {
+	s, st := newAccountServer(t)
+	fb := s.b.(*fakeBackend)
+	fb.vms["vm-00000001"] = cluster.VM{ID: "vm-00000001", Owner: "alice", Node: "n1"}
+	_, bobKey, _ := st.CreateAPIKey("bob", "ci", 0)
+	_, aliceKey, _ := st.CreateAPIKey("alice", "ci", 0)
+	h := s.Handler()
+	call := func(method, path, token, body string) (int, string) {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	if code, _ := call("PUT", "/v1/vms/vm-00000001/env", bobKey, `{"env":{"A":"1"}}`); code != 404 {
+		t.Errorf("bob set alice env: %d", code)
+	}
+	if code, _ := call("PUT", "/v1/vms/vm-00000001/env", aliceKey, `{}`); code != 400 {
+		t.Errorf("missing env: %d", code)
+	}
+	if code, body := call("PUT", "/v1/vms/vm-00000001/env", aliceKey, `{"env":{"B":"secret","A":"1"}}`); code != 200 || !strings.Contains(body, `"env_keys": [`) || strings.Contains(body, "secret") {
+		t.Errorf("put env: %d %s", code, body)
+	}
+	if code, _ := call("PATCH", "/v1/vms/vm-00000001/env", aliceKey, `{"env":{"A":null,"C":"x"}}`); code != 200 || !slices.Equal(fb.vms["vm-00000001"].EnvKeys, []string{"B", "C"}) {
+		t.Errorf("patch env: %d %v", code, fb.vms["vm-00000001"].EnvKeys)
+	}
+	if code, _ := call("POST", "/v1/vms", aliceKey, `{"env":{"K":"v"}}`); code != 201 || fb.created[len(fb.created)-1].Env["K"] != "v" {
+		t.Errorf("create with env: %d %+v", code, fb.created)
 	}
 }

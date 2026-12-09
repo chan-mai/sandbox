@@ -94,6 +94,8 @@ type CreateOptions struct {
 	ID string
 	// nilで全通信拒否
 	Egress *egress.Policy
+	// VM単位の環境変数, スナップショットに未保存
+	Env map[string]string
 }
 
 const maxIdleTimeout = 7 * 24 * time.Hour

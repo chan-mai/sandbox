@@ -22,6 +22,10 @@ func main() {
 	ffmpeg := flag.String("ffmpeg", "ffmpeg", "ffmpeg binary with x11grab for screenshots and recordings")
 	xclip := flag.String("xclip", "xclip", "xclip binary for pasting text through the clipboard")
 	recordingsDir := flag.String("recordings-dir", "", "directory for desktop recordings, defaults under -home")
+	envFile := flag.String("env-file", "/root/.config/sandbox-agent/env.json", "file storing VM environment variables, kept across reboots")
+	envApplied := flag.String("env-applied", "/run/sandbox-env/applied", "marker created after the desktop session received VM environment variables in this boot")
+	systemctl := flag.String("systemctl", "systemctl", "systemctl binary for desktop session environment")
+	desktopUnits := flag.String("desktop-units", "", "comma separated user:unit pairs whose user manager receives VM environment variables")
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
@@ -36,6 +40,17 @@ func main() {
 	}
 	if err := os.Chmod(*listen, 0o600); err != nil {
 		log.Error("chmod socket", "err", err)
+		os.Exit(1)
+	}
+
+	units, err := parseDesktopUnits(*desktopUnits)
+	if err != nil {
+		log.Error("parse -desktop-units", "err", err)
+		os.Exit(1)
+	}
+	envs, err := loadEnvStore(*envFile)
+	if err != nil {
+		log.Error("load environment variables", "err", err)
 		os.Exit(1)
 	}
 
@@ -54,11 +69,15 @@ func main() {
 		Xclip:         *xclip,
 		RecordingsDir: *recordingsDir,
 		Inhibitors:    busctlInhibitors,
-	}, log: log}
+		Systemctl:     *systemctl,
+		DesktopUnits:  units,
+		EnvApplied:    *envApplied,
+	}, log: log, envs: envs}
 	s.adoptRecordings()
 	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	go s.restoreDesktopEnv(ctx)
 	go func() {
 		<-ctx.Done()
 		srv.Close()

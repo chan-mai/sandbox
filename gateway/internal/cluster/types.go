@@ -29,6 +29,8 @@ type VM struct {
 	Node         string          `json:"node"`
 	// プリセット, 保存済みポリシのID, custom
 	EgressPolicy string `json:"egress_policy,omitempty"`
+	// 値はゲスト内のみ保持
+	EnvKeys []string `json:"env_keys,omitempty"`
 }
 
 type Snapshot struct {
@@ -89,5 +91,6 @@ type CreateRequest struct {
 	ID          string          `json:"id,omitempty"`
 	Egress      json.RawMessage `json:"egress,omitempty"`
 	// orchestratorへはEgressへ解決して送信
-	EgressPolicy string `json:"-"`
+	EgressPolicy string            `json:"-"`
+	Env          map[string]string `json:"env,omitempty"`
 }
