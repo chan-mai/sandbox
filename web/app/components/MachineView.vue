@@ -141,7 +141,13 @@ async function confirmDelete(): Promise<void> {
 							>
 						</TabPanel>
 						<TabPanel class="outline-none">
-							<MachineDetails :vm="vm" :admin="admin" @delete="deleting = true" @attached="p => vm && (vm.egress_policy = p)" />
+							<MachineDetails
+								:vm="vm"
+								:admin="admin"
+								@delete="deleting = true"
+								@attached="p => vm && (vm.egress_policy = p)"
+								@updated="info => vm && (vm.env_keys = info.env_keys)"
+							/>
 						</TabPanel>
 						<TabPanel class="outline-none">
 							<MachinePorts :vm-id="id" />

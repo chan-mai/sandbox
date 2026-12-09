@@ -27,6 +27,7 @@ const memory = ref(imageDefault);
 const idle = ref(serverDefault);
 const { policies } = useEgressPolicies();
 const egressPolicy = ref('deny-all');
+const env = ref<EnvRow[]>([]);
 const pending = ref(false);
 
 const fields = computed(() => [
@@ -44,8 +45,11 @@ async function submit(): Promise<void> {
 		if (memory.value.value !== undefined) body.memory_mib = memory.value.value;
 		if (idle.value.value !== undefined) body.idle_timeout = idle.value.value;
 		body.egress_policy = egressPolicy.value;
+		const vars = envBody(env.value);
+		if (Object.keys(vars).length > 0) body.env = vars;
 		emit('created', await api<SandboxInfo>('/v1/vms', { method: 'POST', body }));
 		name.value = '';
+		env.value = [];
 	} catch (err) {
 		toast.error(err);
 	} finally {
@@ -93,9 +97,10 @@ async function submit(): Promise<void> {
 				<span class="text-muted">Egress policy</span>
 				<EgressPolicySelect v-model="egressPolicy" :policies="policies" />
 			</div>
+			<EnvFields v-model="env" heading />
 			<div class="flex justify-end gap-2">
 				<AppButton @click="emit('close')">Cancel</AppButton>
-				<AppButton type="submit" variant="primary" :disabled="pending">Create</AppButton>
+				<AppButton type="submit" variant="primary" :disabled="pending || !envValid(env)">Create</AppButton>
 			</div>
 		</form>
 	</AppDialog>

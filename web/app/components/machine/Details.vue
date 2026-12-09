@@ -2,10 +2,16 @@
 import type { SandboxInfo } from '@chan-mai/sandbox';
 
 const props = defineProps<{ vm: SandboxInfo; admin?: boolean }>();
-const emit = defineEmits<{ delete: []; attached: [string] }>();
+const emit = defineEmits<{ delete: []; attached: [string]; updated: [SandboxInfo] }>();
 
 const { policies } = useEgressPolicies(() => (props.admin ? (props.vm.owner ?? '') : undefined));
 const changing = ref<SandboxInfo>();
+const editingEnv = ref<SandboxInfo>();
+
+function onEnvUpdated(info: SandboxInfo): void {
+	editingEnv.value = undefined;
+	emit('updated', info);
+}
 const policyName = computed(() => {
 	const id = props.vm.egress_policy ?? 'deny-all';
 	return policies.value?.find(p => p.id === id)?.name ?? (id === 'custom' ? 'Custom' : id);
@@ -65,6 +71,15 @@ const image = computed(() => [
 				<AppButton icon="lucide:shield" @click="changing = vm">Change policy</AppButton>
 			</div>
 		</section>
+		<section class="flex flex-col gap-3 py-5">
+			<div class="flex items-center justify-between gap-6">
+				<h2 class="text-[11px] tracking-wider text-subtle uppercase">Environment variables</h2>
+				<AppButton icon="lucide:pencil" @click="editingEnv = vm">Edit</AppButton>
+			</div>
+			<ul v-if="vm.env_keys?.length" class="flex flex-wrap gap-2">
+				<li v-for="k in vm.env_keys" :key="k" class="rounded-lg bg-raised px-2 py-1 font-mono text-[12px]">{{ k }}</li>
+			</ul>
+		</section>
 		<section class="flex flex-col gap-3 pt-5">
 			<h2 class="text-[11px] tracking-wider text-subtle uppercase">Danger zone</h2>
 			<div class="flex items-center justify-between rounded-2xl border border-danger/40 bg-danger/10 px-4 py-3">
@@ -73,5 +88,6 @@ const image = computed(() => [
 			</div>
 		</section>
 		<EgressAttachDialog :vm="changing" :admin="admin" @close="changing = undefined" @attached="onAttached" />
+		<EnvEditDialog :vm="editingEnv" @close="editingEnv = undefined" @updated="onEnvUpdated" />
 	</div>
 </template>

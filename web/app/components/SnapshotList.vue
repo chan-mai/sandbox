@@ -28,14 +28,14 @@ const { refresh } = usePolling(async () => {
 	}
 }, 10000);
 
-async function restore(egressPolicy: string): Promise<void> {
+async function restore(egressPolicy: string, env: Record<string, string>): Promise<void> {
 	const s = restoring.value;
 	if (s === undefined) {
 		return;
 	}
 	busy.value = s.id;
 	try {
-		const body = { egress_policy: egressPolicy };
+		const body = { egress_policy: egressPolicy, env };
 		const vm = await api<SandboxInfo>(`/v1/snapshots/${encodeURIComponent(s.id)}/restore`, { method: 'POST', body });
 		await navigateTo(`/machines/${vm.id}`);
 	} catch (err) {
