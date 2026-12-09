@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os/exec"
 	"strconv"
@@ -18,6 +19,16 @@ const (
 	maxInputRequest = 1 << 20
 	inputTimeout    = 30 * time.Second
 	maxScrollSteps  = 100
+
+	glideSpeed = 2.5 // px/ms
+	glideMin   = 120 * time.Millisecond
+	glideMax   = 600 * time.Millisecond
+	glideFrame = 16 * time.Millisecond
+	// アプリ側のイベント処理待ち
+	dragHold = "0.05"
+
+	scrollInterval = 50 * time.Millisecond
+	scrollMax      = time.Second
 )
 
 type desktop struct {
@@ -32,19 +43,26 @@ func (s *server) xEnv() []string {
 }
 
 func (s *server) xdotool(ctx context.Context, stdin string, args ...string) error {
+	s.desk.mu.Lock()
+	defer s.desk.mu.Unlock()
+	_, err := s.runXdotool(ctx, stdin, args...)
+	return err
+}
+
+// 呼出し側でdesk.mu保持
+func (s *server) runXdotool(ctx context.Context, stdin string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, inputTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.cfg.Xdotool, args...)
 	cmd.Env = s.xEnv()
 	cmd.Stdin = strings.NewReader(stdin)
-	var stderr bytes.Buffer
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	s.desk.mu.Lock()
-	defer s.desk.mu.Unlock()
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("xdotool %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("xdotool %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
-	return nil
+	return stdout.String(), nil
 }
 
 func decodeInput(w http.ResponseWriter, r *http.Request, v any) error {
@@ -91,17 +109,22 @@ func (s *server) screen(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int{"width": width, "height": height})
 }
 
+type position struct {
+	X *int `json:"x"`
+	Y *int `json:"y"`
+}
+
 type pointerRequest struct {
-	X      *int   `json:"x"`
-	Y      *int   `json:"y"`
+	position
 	Button string `json:"button"`
 	Double bool   `json:"double"`
 	DX     int    `json:"dx"`
 	DY     int    `json:"dy"`
 }
 
-// 座標省略時は現在位置
-func (p pointerRequest) moveArgs() ([]string, error) {
+type point struct{ X, Y int }
+
+func (p position) target() (*point, error) {
 	if (p.X == nil) != (p.Y == nil) {
 		return nil, errBadRequest("x and y must be specified together")
 	}
@@ -111,21 +134,45 @@ func (p pointerRequest) moveArgs() ([]string, error) {
 	if *p.X < 0 || *p.Y < 0 {
 		return nil, errBadRequest("x and y must not be negative")
 	}
-	return []string{"mousemove", "--sync", strconv.Itoa(*p.X), strconv.Itoa(*p.Y)}, nil
+	return &point{*p.X, *p.Y}, nil
+}
+
+func glideArgs(from, to point) []string {
+	var args []string
+	dx, dy := float64(to.X-from.X), float64(to.Y-from.Y)
+	if dist := math.Hypot(dx, dy); dist >= 2 {
+		d := min(max(time.Duration(dist/glideSpeed*float64(time.Millisecond)), glideMin), glideMax)
+		n := int(d / glideFrame)
+		sleep := strconv.FormatFloat(glideFrame.Seconds(), 'f', -1, 64)
+		for i := 1; i < n; i++ {
+			t := float64(i) / float64(n)
+			e := t * t * (3 - 2*t)
+			args = append(args, "mousemove",
+				strconv.Itoa(from.X+int(math.Round(dx*e))), strconv.Itoa(from.Y+int(math.Round(dy*e))),
+				"sleep", sleep)
+		}
+	}
+	return append(args, "mousemove", "--sync", strconv.Itoa(to.X), strconv.Itoa(to.Y))
 }
 
 var buttons = map[string]string{"": "1", "left": "1", "middle": "2", "right": "3"}
 
+func moveArgs(pointerRequest) ([]string, error) { return nil, nil }
+
+func buttonArg(name string) (string, error) {
+	b, ok := buttons[name]
+	if !ok {
+		return "", errBadRequest("button must be left, middle or right")
+	}
+	return b, nil
+}
+
 func clickArgs(p pointerRequest) ([]string, error) {
-	args, err := p.moveArgs()
+	b, err := buttonArg(p.Button)
 	if err != nil {
 		return nil, err
 	}
-	b, ok := buttons[p.Button]
-	if !ok {
-		return nil, errBadRequest("button must be left, middle or right")
-	}
-	args = append(args, "click")
+	args := []string{"click"}
 	if p.Double {
 		args = append(args, "--repeat", "2")
 	}
@@ -134,13 +181,10 @@ func clickArgs(p pointerRequest) ([]string, error) {
 
 // X11のボタン4-7がホイール上下左右
 func scrollArgs(p pointerRequest) ([]string, error) {
-	args, err := p.moveArgs()
-	if err != nil {
-		return nil, err
-	}
 	if p.DX == 0 && p.DY == 0 {
 		return nil, errBadRequest("dx or dy is required")
 	}
+	var args []string
 	for _, axis := range []struct {
 		n        int
 		neg, pos string
@@ -155,9 +199,26 @@ func scrollArgs(p pointerRequest) ([]string, error) {
 		if n > maxScrollSteps {
 			return nil, errBadRequest("scroll steps must not exceed " + strconv.Itoa(maxScrollSteps))
 		}
-		args = append(args, "click", "--repeat", strconv.Itoa(n), b)
+		args = append(args, scrollTicks(b, n)...)
 	}
 	return args, nil
+}
+
+// 入力時刻はsmoothstep逆関数, --delayはクリック後待機
+func scrollTicks(button string, n int) []string {
+	if n == 1 {
+		return []string{"click", button}
+	}
+	total := min(time.Duration(n-1)*scrollInterval, scrollMax)
+	at := func(k int) time.Duration {
+		y := float64(k) / float64(n-1)
+		return time.Duration(float64(total) * (0.5 - math.Sin(math.Asin(1-2*y)/3))).Round(time.Millisecond)
+	}
+	var args []string
+	for k := 1; k < n; k++ {
+		args = append(args, "click", "--delay", strconv.FormatInt((at(k)-at(k-1)).Milliseconds(), 10), button)
+	}
+	return append(args, "click", button)
 }
 
 func (s *server) pointer(build func(pointerRequest) ([]string, error)) http.HandlerFunc {
@@ -167,12 +228,16 @@ func (s *server) pointer(build func(pointerRequest) ([]string, error)) http.Hand
 			s.writeError(w, err)
 			return
 		}
-		args, err := build(req)
-		if err == nil && len(args) == 0 {
+		to, err := req.target()
+		var args []string
+		if err == nil {
+			args, err = build(req)
+		}
+		if err == nil && to == nil && len(args) == 0 {
 			err = errBadRequest("x and y are required")
 		}
 		if err == nil {
-			err = s.xdotool(r.Context(), "", args...)
+			err = s.pointerInput(r.Context(), to, args)
 		}
 		if err != nil {
 			s.writeError(w, err)
@@ -180,6 +245,97 @@ func (s *server) pointer(build func(pointerRequest) ([]string, error)) http.Hand
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func (s *server) pointerInput(ctx context.Context, to *point, action []string) error {
+	s.desk.mu.Lock()
+	defer s.desk.mu.Unlock()
+	var args []string
+	if to != nil {
+		from, err := s.mouseLocation(ctx)
+		if err != nil {
+			return err
+		}
+		args = glideArgs(from, *to)
+	}
+	_, err := s.runXdotool(ctx, "", append(args, action...)...)
+	return err
+}
+
+// 呼出し側でdesk.mu保持
+func (s *server) mouseLocation(ctx context.Context) (point, error) {
+	out, err := s.runXdotool(ctx, "", "getmouselocation")
+	if err != nil {
+		return point{}, err
+	}
+	var p point
+	if _, err := fmt.Sscanf(out, "x:%d y:%d", &p.X, &p.Y); err != nil {
+		return point{}, fmt.Errorf("parse mouse location %q: %w", strings.TrimSpace(out), err)
+	}
+	return p, nil
+}
+
+type dragRequest struct {
+	From   *position `json:"from"`
+	To     *position `json:"to"`
+	Button string    `json:"button"`
+}
+
+func (s *server) drag(w http.ResponseWriter, r *http.Request) {
+	var req dragRequest
+	if err := decodeInput(w, r, &req); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	var from, to *point
+	var err error
+	if req.From != nil {
+		from, err = req.From.target()
+		if err == nil && from == nil {
+			err = errBadRequest("from requires x and y")
+		}
+	}
+	if err == nil && req.To != nil {
+		to, err = req.To.target()
+	}
+	if err == nil && to == nil {
+		err = errBadRequest("to requires x and y")
+	}
+	var b string
+	if err == nil {
+		b, err = buttonArg(req.Button)
+	}
+	if err == nil {
+		err = s.dragInput(r.Context(), from, *to, b)
+	}
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) dragInput(ctx context.Context, from *point, to point, button string) error {
+	s.desk.mu.Lock()
+	defer s.desk.mu.Unlock()
+	start, err := s.mouseLocation(ctx)
+	if err != nil {
+		return err
+	}
+	var args []string
+	if from != nil {
+		args = glideArgs(start, *from)
+		start = *from
+	}
+	args = append(args, "mousedown", button, "sleep", dragHold)
+	args = append(args, glideArgs(start, to)...)
+	args = append(args, "sleep", dragHold, "mouseup", button)
+	if _, err := s.runXdotool(ctx, "", args...); err != nil {
+		// 途中失敗時の押下状態残留防止
+		s.runXdotool(context.WithoutCancel(ctx), "", "mouseup", button)
+		return err
+	}
+	return nil
 }
 
 func (s *server) typeText(w http.ResponseWriter, r *http.Request) {

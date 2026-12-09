@@ -210,6 +210,13 @@ export type ScrollOptions = {
 	dy?: number;
 };
 
+// from省略時は現在位置
+export type DragOptions = {
+	from?: { x: number; y: number };
+	to: { x: number; y: number };
+	button?: MouseButton;
+};
+
 export type ScreenSize = {
 	width: number;
 	height: number;

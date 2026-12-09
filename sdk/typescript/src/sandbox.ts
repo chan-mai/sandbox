@@ -7,6 +7,7 @@ import type { ProcessOptions } from './process.js';
 import type { PtyOptions } from './pty.js';
 import type {
 	ClickOptions,
+	DragOptions,
 	CreateOptions,
 	EgressLogEntry,
 	EgressPolicy,
@@ -449,6 +450,10 @@ export class SandboxDesktop {
 
 	async scroll(opts: ScrollOptions): Promise<void> {
 		await this.#sb.agent<void>('POST', '/desktop/scroll', opts);
+	}
+
+	async drag(opts: DragOptions): Promise<void> {
+		await this.#sb.agent<void>('POST', '/desktop/drag', opts);
 	}
 
 	// ASCII文字, 改行, タブのみ, 日本語はIMEで入力

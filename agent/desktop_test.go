@@ -2,11 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -62,7 +65,8 @@ func TestXdotoolKey(t *testing.T) {
 
 func TestDesktopInput(t *testing.T) {
 	stdinLog := filepath.Join(t.TempDir(), "stdin")
-	xdo, log := fakeCommand(t, `if [ "$1" = type ]; then IFS= read -r l; printf '%s\n' "$l" >> `+stdinLog+`; fi`)
+	xdo, log := fakeCommand(t, `if [ "$1" = type ]; then IFS= read -r l; printf '%s\n' "$l" >> `+stdinLog+`; fi
+if [ "$1" = getmouselocation ]; then echo "x:100 y:50 screen:0 window:1"; fi`)
 	ts, _ := newTestServerWith(t, func(c *config) { c.Xdotool = xdo })
 
 	cases := []struct {
@@ -76,6 +80,8 @@ func TestDesktopInput(t *testing.T) {
 		{"/desktop/type", `{"text":"-n hello\n"}`, 204},
 		{"/desktop/type", `{"text":"\t~ !"}`, 204},
 		{"/desktop/press", `{"key":"Ctrl+L"}`, 204},
+		{"/desktop/drag", `{"to":{"x":300,"y":200}}`, 204},
+		{"/desktop/drag", `{"from":{"x":10,"y":20},"to":{"x":30,"y":40},"button":"right"}`, 204},
 		{"/desktop/click", `{"x":10}`, 400},
 		{"/desktop/click", `{"x":-1,"y":0}`, 400},
 		{"/desktop/click", `{"button":"back"}`, 400},
@@ -88,26 +94,125 @@ func TestDesktopInput(t *testing.T) {
 		{"/desktop/type", `{"text":"a\u001bb"}`, 400},
 		{"/desktop/press", `{"key":"--version"}`, 400},
 		{"/desktop/press", `{"key":"L","extra":1}`, 400},
+		{"/desktop/drag", `{}`, 400},
+		{"/desktop/drag", `{"from":{"x":1,"y":1}}`, 400},
+		{"/desktop/drag", `{"to":{"x":1}}`, 400},
+		{"/desktop/drag", `{"from":{},"to":{"x":1,"y":1}}`, 400},
+		{"/desktop/drag", `{"to":{"x":-1,"y":1}}`, 400},
+		{"/desktop/drag", `{"to":{"x":1,"y":1},"button":"back"}`, 400},
+		{"/desktop/drag", `{"x":1,"y":1}`, 400},
 	}
 	for _, c := range cases {
 		if code, body, _ := do(t, http.MethodPost, ts.URL+c.path, strings.NewReader(c.body)); code != c.code {
 			t.Errorf("%s %s: status %d, want %d: %s", c.path, c.body, code, c.code, body)
 		}
 	}
+	glide := func(x, y int, action ...string) string {
+		return strings.Join(append(glideArgs(point{100, 50}, point{x, y}), action...), " ")
+	}
 	want := []string{
-		"mousemove --sync 10 20 click 1",
+		"getmouselocation",
+		glide(10, 20, "click", "1"),
 		"click --repeat 2 3",
-		"mousemove --sync 1 2",
-		"click --repeat 3 4 click --repeat 2 7",
+		"getmouselocation",
+		glide(1, 2),
+		"click --delay 50 4 click --delay 50 4 click 4 click --delay 50 7 click 7",
 		"type --clearmodifiers --file -",
 		"type --clearmodifiers --file -",
 		"key --clearmodifiers ctrl+l",
+		"getmouselocation",
+		strings.Join(slices.Concat([]string{"mousedown", "1", "sleep", dragHold},
+			glideArgs(point{100, 50}, point{300, 200}), []string{"sleep", dragHold, "mouseup", "1"}), " "),
+		"getmouselocation",
+		strings.Join(slices.Concat(glideArgs(point{100, 50}, point{10, 20}), []string{"mousedown", "3", "sleep", dragHold},
+			glideArgs(point{10, 20}, point{30, 40}), []string{"sleep", dragHold, "mouseup", "3"}), " "),
 	}
 	if got := readLog(t, log); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("xdotool calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	if data, _ := os.ReadFile(stdinLog); string(data) != "-n hello\n\t~ !\n" {
 		t.Errorf("type stdin = %q", data)
+	}
+}
+
+func TestGlideArgs(t *testing.T) {
+	if got := strings.Join(glideArgs(point{5, 5}, point{6, 6}), " "); got != "mousemove --sync 6 6" {
+		t.Errorf("short distance: %q", got)
+	}
+	for _, c := range []struct {
+		from, to point
+		moves    int
+	}{
+		{point{0, 0}, point{100, 0}, 7},
+		{point{1000, 800}, point{0, 0}, 32},
+	} {
+		args := glideArgs(c.from, c.to)
+		var xs, ys []int
+		for i := 0; i < len(args); i++ {
+			if args[i] != "mousemove" {
+				continue
+			}
+			if args[i+1] == "--sync" {
+				i++
+			}
+			x, _ := strconv.Atoi(args[i+1])
+			y, _ := strconv.Atoi(args[i+2])
+			xs, ys = append(xs, x), append(ys, y)
+		}
+		last := len(xs) - 1
+		if len(xs) != c.moves || xs[last] != c.to.X || ys[last] != c.to.Y ||
+			strings.Join(args[len(args)-4:], " ") != fmt.Sprintf("mousemove --sync %d %d", c.to.X, c.to.Y) {
+			t.Errorf("%v -> %v: %q", c.from, c.to, args)
+			continue
+		}
+		for i := 1; i <= last; i++ {
+			if (xs[i]-xs[i-1])*(c.to.X-c.from.X) < 0 || (ys[i]-ys[i-1])*(c.to.Y-c.from.Y) < 0 {
+				t.Errorf("%v -> %v: not monotonic at %d: %v %v", c.from, c.to, i, xs, ys)
+			}
+		}
+		if abs(xs[last/2]-xs[last/2-1]) <= abs(xs[0]-c.from.X) {
+			t.Errorf("%v -> %v: no acceleration: %v", c.from, c.to, xs)
+		}
+	}
+}
+
+func abs(n int) int { return max(n, -n) }
+
+func TestScrollTicks(t *testing.T) {
+	if got := strings.Join(scrollTicks("5", 1), " "); got != "click 5" {
+		t.Errorf("single tick: %q", got)
+	}
+	args := scrollTicks("5", maxScrollSteps)
+	var sleeps []int
+	clicks := 0
+	for i, a := range args {
+		switch a {
+		case "click":
+			clicks++
+		case "--delay":
+			v, _ := strconv.Atoi(args[i+1])
+			sleeps = append(sleeps, v)
+		}
+	}
+	total := 0
+	for _, v := range sleeps {
+		total += v
+	}
+	last := len(sleeps) - 1
+	if clicks != maxScrollSteps || int64(total) != scrollMax.Milliseconds() ||
+		sleeps[0] != sleeps[last] || sleeps[last/2] >= sleeps[0] {
+		t.Errorf("clicks %d, total %dms, delays %v", clicks, total, sleeps)
+	}
+}
+
+func TestDragReleasesButtonOnFailure(t *testing.T) {
+	xdo, log := fakeCommand(t, `case "$1" in getmouselocation) echo "x:0 y:0 screen:0 window:1";; mousedown) exit 1;; esac`)
+	ts, _ := newTestServerWith(t, func(c *config) { c.Xdotool = xdo })
+	if code, body, _ := do(t, http.MethodPost, ts.URL+"/desktop/drag", strings.NewReader(`{"to":{"x":50,"y":50}}`)); code != 500 {
+		t.Errorf("drag: %d %s", code, body)
+	}
+	if got := readLog(t, log); len(got) != 3 || got[2] != "mouseup 1" {
+		t.Errorf("xdotool calls: %q", got)
 	}
 }
 
