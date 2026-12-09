@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
+	"io"
 	"math"
 	"net/http"
 	"os/exec"
@@ -29,6 +32,11 @@ const (
 
 	scrollInterval = 50 * time.Millisecond
 	scrollMax      = time.Second
+
+	stableFramerate = 10
+	// 300ms間無変化
+	stableFrames         = 3
+	defaultStableTimeout = 5 * time.Second
 )
 
 type desktop struct {
@@ -75,7 +83,40 @@ func decodeInput(w http.ResponseWriter, r *http.Request, v any) error {
 }
 
 func (s *server) screenshot(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), inputTimeout)
+	q := r.URL.Query()
+	var data []byte
+	var err error
+	switch q.Get("wait") {
+	case "":
+		if q.Has("timeout") {
+			err = errBadRequest("timeout requires wait=stable")
+			break
+		}
+		data, err = s.captureOnce(r.Context())
+	case "stable":
+		timeout := defaultStableTimeout
+		if v := q.Get("timeout"); v != "" {
+			timeout, err = time.ParseDuration(v)
+			if err != nil || timeout <= 0 || timeout > inputTimeout {
+				err = errBadRequest("timeout must be a positive duration up to " + inputTimeout.String())
+				break
+			}
+		}
+		data, err = s.captureStable(r.Context(), timeout)
+	default:
+		err = errBadRequest("wait must be stable")
+	}
+	if err != nil {
+		s.writeError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Write(data)
+}
+
+func (s *server) captureOnce(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, inputTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.cfg.FFmpeg, "-nostdin", "-loglevel", "error",
 		"-f", "x11grab", "-i", s.cfg.Display, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-")
@@ -83,27 +124,89 @@ func (s *server) screenshot(w http.ResponseWriter, r *http.Request) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		s.writeError(w, fmt.Errorf("capture screen: %w: %s", err, strings.TrimSpace(stderr.String())))
-		return
+		return nil, fmt.Errorf("capture screen: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Content-Length", strconv.Itoa(stdout.Len()))
-	w.Write(stdout.Bytes())
+	return stdout.Bytes(), nil
 }
 
-func (s *server) screen(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), inputTimeout)
+// stableFrames連続無変化時のフレーム, timeout時は最新フレーム
+func (s *server) captureStable(ctx context.Context, timeout time.Duration) ([]byte, error) {
+	width, height, err := s.displayGeometry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	capCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(capCtx, s.cfg.FFmpeg, "-nostdin", "-loglevel", "error",
+		"-f", "x11grab", "-framerate", strconv.Itoa(stableFramerate), "-video_size", fmt.Sprintf("%dx%d", width, height),
+		"-i", s.cfg.Display, "-f", "rawvideo", "-pix_fmt", "rgba", "-")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = time.Second
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("capture screen: %w", err)
+	}
+	defer cmd.Wait()
+	defer cancel()
+
+	cur, next := make([]byte, width*height*4), make([]byte, width*height*4)
+	frames, same := 0, 0
+	for {
+		if _, err := io.ReadFull(stdout, next); err != nil {
+			// 親ctx終了時は中断, capCtxのみ終了時はtimeout到達
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if frames > 0 && capCtx.Err() != nil {
+				break
+			}
+			cancel()
+			cmd.Wait()
+			return nil, fmt.Errorf("capture screen: %w: %s", err, strings.TrimSpace(stderr.String()))
+		}
+		if frames > 0 && bytes.Equal(cur, next) {
+			same++
+		} else {
+			same = 0
+		}
+		cur, next = next, cur
+		frames++
+		if same >= stableFrames {
+			break
+		}
+	}
+	var buf bytes.Buffer
+	img := &image.RGBA{Pix: cur, Stride: width * 4, Rect: image.Rect(0, 0, width, height)}
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, fmt.Errorf("encode screenshot: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+func (s *server) displayGeometry(ctx context.Context) (int, int, error) {
+	ctx, cancel := context.WithTimeout(ctx, inputTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.cfg.Xdotool, "getdisplaygeometry")
 	cmd.Env = s.xEnv()
 	out, err := cmd.Output()
 	if err != nil {
-		s.writeError(w, fmt.Errorf("xdotool getdisplaygeometry: %w", err))
-		return
+		return 0, 0, fmt.Errorf("xdotool getdisplaygeometry: %w", err)
 	}
 	var width, height int
 	if _, err := fmt.Sscan(string(out), &width, &height); err != nil {
-		s.writeError(w, fmt.Errorf("parse display geometry %q: %w", out, err))
+		return 0, 0, fmt.Errorf("parse display geometry %q: %w", out, err)
+	}
+	return width, height, nil
+}
+
+func (s *server) screen(w http.ResponseWriter, r *http.Request) {
+	width, height, err := s.displayGeometry(r.Context())
+	if err != nil {
+		s.writeError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"width": width, "height": height})

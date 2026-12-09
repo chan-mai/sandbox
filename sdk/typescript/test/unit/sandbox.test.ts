@@ -276,6 +276,7 @@ describe('Sandbox', () => {
 	it('デスクトップの画面取得, ポインタ操作, キー入力の要求と応答の変換', async () => {
 		const sb = await Sandbox.create({ client: client() });
 		expect(Array.from(await sb.desktop.screenshot())).toEqual([0x89, 0x50, 0x4e, 0x47]);
+		expect(Array.from(await sb.desktop.screenshot({ stableTimeout: 3000 }))).toEqual([0x89, 0x50, 0x4e, 0x47]);
 		expect(await sb.desktop.screenSize()).toEqual({ width: 1920, height: 1080 });
 		await sb.desktop.click({ x: 400, y: 200 });
 		await sb.desktop.click({ button: 'right', double: true });
@@ -288,6 +289,7 @@ describe('Sandbox', () => {
 		const calls = requests.filter(r => r.url.includes('/agent/desktop/'));
 		expect(calls.map(r => `${r.method} ${r.url.replace('/vms/vm-0123abcd/agent', '')} ${r.body}`)).toEqual([
 			'GET /desktop/screenshot ',
+			'GET /desktop/screenshot?wait=stable&timeout=3000ms ',
 			'GET /desktop/screen ',
 			'POST /desktop/click {"x":400,"y":200}',
 			'POST /desktop/click {"button":"right","double":true}',

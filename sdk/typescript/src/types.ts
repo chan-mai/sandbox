@@ -217,6 +217,11 @@ export type DragOptions = {
 	button?: MouseButton;
 };
 
+export type ScreenshotOptions = {
+	// ミリ秒, 指定時は画面静止まで最長この時間待機, 上限30秒
+	stableTimeout?: number;
+};
+
 export type ScreenSize = {
 	width: number;
 	height: number;

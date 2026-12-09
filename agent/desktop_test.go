@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"net/http"
 	"os"
 	"os/exec"
@@ -222,6 +224,60 @@ func TestDesktopScreen(t *testing.T) {
 	code, body, _ := do(t, http.MethodGet, ts.URL+"/desktop/screen", nil)
 	if code != 200 || strings.TrimSpace(string(body)) != `{"height":720,"width":1280}` {
 		t.Errorf("screen: %d %s", code, body)
+	}
+}
+
+// 2x1画面, 1ピクセル目の赤成分が値の生フレームを0.1秒間隔で出力
+func fakeFrames(values string) string {
+	return `for v in ` + values + `; do printf "\\$(printf %o $v)\\0\\0\\377\\0\\0\\0\\377"; sleep 0.1; done; exec sleep 60`
+}
+
+func TestScreenshotWaitStable(t *testing.T) {
+	xdo, _ := fakeCommand(t, `echo "2 1"`)
+	for _, c := range []struct {
+		name, frames, query string
+		red                 uint8
+		min, max            time.Duration
+	}{
+		{"settles", fakeFrames("1 2 3 4 4 4 4 4 4 4"), "?wait=stable", 4, 600 * time.Millisecond, 2 * time.Second},
+		{"timeout", fakeFrames("1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2"), "?wait=stable&timeout=500ms", 0, 400 * time.Millisecond, 1500 * time.Millisecond},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ff, log := fakeCommand(t, c.frames)
+			ts, _ := newTestServerWith(t, func(cfg *config) {
+				cfg.FFmpeg = ff
+				cfg.Xdotool = xdo
+			})
+			start := time.Now()
+			code, body, _ := do(t, http.MethodGet, ts.URL+"/desktop/screenshot"+c.query, nil)
+			el := time.Since(start)
+			if code != 200 {
+				t.Fatalf("status %d: %s", code, body)
+			}
+			img, err := png.Decode(bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, _, _, a := img.At(0, 0).RGBA()
+			if img.Bounds().Dx() != 2 || img.Bounds().Dy() != 1 || a != 0xffff || (c.red != 0 && uint8(r>>8) != c.red) {
+				t.Errorf("image %v, pixel r=%d a=%d", img.Bounds(), r>>8, a)
+			}
+			if el < c.min || el > c.max {
+				t.Errorf("elapsed %v, want %v-%v", el, c.min, c.max)
+			}
+			if got := readLog(t, log); !strings.Contains(got[0], "-framerate 10 -video_size 2x1 -i :0 -f rawvideo -pix_fmt rgba -") {
+				t.Errorf("ffmpeg args: %q", got)
+			}
+		})
+	}
+}
+
+func TestScreenshotQuery(t *testing.T) {
+	ts, _ := newTestServerWith(t, func(*config) {})
+	for _, q := range []string{"?wait=idle", "?timeout=1s", "?wait=stable&timeout=0s", "?wait=stable&timeout=31s", "?wait=stable&timeout=x"} {
+		if code, body, _ := do(t, http.MethodGet, ts.URL+"/desktop/screenshot"+q, nil); code != 400 {
+			t.Errorf("%s: %d %s", q, code, body)
+		}
 	}
 }
 
