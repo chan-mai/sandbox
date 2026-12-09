@@ -28,7 +28,12 @@ in
     };
   };
 
-  services.xserver.desktopManager.xfce.enable = true;
+  services.xserver.desktopManager.xfce = {
+    enable = true;
+    enableScreensaver = false;
+  };
+  # 画面消灯, スリープなし
+  environment.xfce.excludePackages = [ pkgs.xfce4-power-manager ];
   services.colord.enable = false;
 
   environment.etc = {
@@ -119,7 +124,7 @@ in
     wantedBy = [ "default.target" ];
     unitConfig = desktopUserOnly;
     serviceConfig = {
-      ExecStart = "${pkgs.xvfb}/bin/Xvfb ${display} -screen 0 1920x1080x24 +extension RANDR +extension GLX -nolisten tcp";
+      ExecStart = "${pkgs.xvfb}/bin/Xvfb ${display} -screen 0 1920x1080x24 -s 0 +extension RANDR +extension GLX -nolisten tcp";
       Restart = "always";
     };
   };
