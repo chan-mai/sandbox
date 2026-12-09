@@ -37,6 +37,9 @@ const (
 	// 300ms間無変化
 	stableFrames         = 3
 	defaultStableTimeout = 5 * time.Second
+
+	// hoverで変化するUIの反応待ち
+	hoverWait = "0.1"
 )
 
 type desktop struct {
@@ -275,7 +278,11 @@ func clickArgs(p pointerRequest) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"click"}
+	var args []string
+	if p.X != nil {
+		args = append(args, "sleep", hoverWait)
+	}
+	args = append(args, "click")
 	if p.Double {
 		args = append(args, "--repeat", "2")
 	}

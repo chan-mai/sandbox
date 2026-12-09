@@ -114,7 +114,7 @@ if [ "$1" = getmouselocation ]; then echo "x:100 y:50 screen:0 window:1"; fi`)
 	}
 	want := []string{
 		"getmouselocation",
-		glide(10, 20, "click", "1"),
+		glide(10, 20, "sleep", hoverWait, "click", "1"),
 		"click --repeat 2 3",
 		"getmouselocation",
 		glide(1, 2),
