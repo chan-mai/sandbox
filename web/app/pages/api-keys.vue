@@ -13,6 +13,8 @@ const keyExpiry = ref(defaultExpiry);
 const createdToken = ref<string>();
 const deletingKey = ref<APIKeyInfo>();
 const pending = ref(false);
+const { selected, allSelected, someSelected, toggle, toggleAll, clear } = useSelection(() => (apiKeys.value ?? []).map(k => k.id));
+const bulkDeleting = ref(false);
 
 async function load(): Promise<void> {
 	apiKeys.value = await api<APIKeyInfo[]>('/v1/api-keys');
@@ -48,6 +50,26 @@ function closeCreateKey(): void {
 	createdToken.value = undefined;
 }
 
+async function deleteSelected(): Promise<void> {
+	pending.value = true;
+	try {
+		const { ok, error } = await runBulk([...selected.value], id => api(`/v1/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' }));
+		if (error !== undefined) {
+			toast.error(error);
+		}
+		if (ok > 0) {
+			toast.info(`${plural(ok, 'API key')} deleted`);
+		}
+		bulkDeleting.value = false;
+		clear();
+		await load();
+	} catch (err) {
+		toast.error(err);
+	} finally {
+		pending.value = false;
+	}
+}
+
 function deleteKey(): Promise<void> {
 	return submit(async () => {
 		const k = deletingKey.value;
@@ -62,9 +84,20 @@ function deleteKey(): Promise<void> {
 <template>
 	<div class="flex flex-col gap-5 p-4 sm:p-6">
 		<PageHeader title="API keys" :count="apiKeys?.length">
-			<AppButton icon="lucide:plus" variant="primary" @click="creatingKey = true">Create API key</AppButton>
+			<BulkBar v-if="selected.size > 0" :count="selected.size" @clear="clear">
+				<AppButton variant="danger" icon="lucide:trash-2" :disabled="pending" @click="bulkDeleting = true">Delete</AppButton>
+			</BulkBar>
+			<AppButton v-else icon="lucide:plus" variant="primary" @click="creatingKey = true">Create API key</AppButton>
 		</PageHeader>
-		<AccountAPIKeyTable :api-keys="apiKeys" @delete="k => (deletingKey = k)" />
+		<AccountAPIKeyTable
+			:api-keys="apiKeys"
+			:selected="selected"
+			:all-selected="allSelected"
+			:some-selected="someSelected"
+			@delete="k => (deletingKey = k)"
+			@toggle="toggle"
+			@toggle-all="toggleAll"
+		/>
 
 		<AppDialog :open="creatingKey" title="Create API key" @close="closeCreateKey">
 			<div v-if="createdToken" class="flex flex-col gap-4">
@@ -121,6 +154,16 @@ function deleteKey(): Promise<void> {
 			@confirm="deleteKey"
 		>
 			Requests with <span class="text-fg">{{ deletingKey?.name }}</span> are rejected immediately.
+		</ConfirmDialog>
+		<ConfirmDialog
+			:open="bulkDeleting"
+			title="Delete API keys"
+			confirm-label="Delete"
+			:pending="pending"
+			@close="bulkDeleting = false"
+			@confirm="deleteSelected"
+		>
+			Requests with the selected <span class="text-fg">{{ plural(selected.size, 'API key') }}</span> are rejected immediately.
 		</ConfirmDialog>
 	</div>
 </template>

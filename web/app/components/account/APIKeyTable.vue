@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { APIKeyInfo } from '@chan-mai/sandbox';
 
-defineProps<{ apiKeys?: APIKeyInfo[] }>();
-const emit = defineEmits<{ delete: [APIKeyInfo] }>();
+// selected未指定で選択列なし
+defineProps<{ apiKeys?: APIKeyInfo[]; selected?: Set<string>; allSelected?: boolean; someSelected?: boolean }>();
+const emit = defineEmits<{ delete: [APIKeyInfo]; toggle: [string]; toggleAll: [] }>();
 </script>
 
 <template>
@@ -10,6 +11,14 @@ const emit = defineEmits<{ delete: [APIKeyInfo] }>();
 		<table class="w-full border-collapse text-left whitespace-nowrap">
 			<thead class="text-[11px] tracking-wider text-subtle uppercase">
 				<tr class="border-b border-line">
+					<th v-if="selected" class="w-10 pl-3">
+						<SelectCheckbox
+							:checked="allSelected ?? false"
+							:indeterminate="someSelected"
+							label="Select all API keys"
+							@toggle="emit('toggleAll')"
+						/>
+					</th>
 					<th class="px-4 py-2.5 font-medium">Name</th>
 					<th class="px-4 py-2.5 font-medium">Created</th>
 					<th class="px-4 py-2.5 font-medium">Expires</th>
@@ -19,6 +28,9 @@ const emit = defineEmits<{ delete: [APIKeyInfo] }>();
 			</thead>
 			<tbody>
 				<tr v-for="k in apiKeys" :key="k.id" class="border-b border-line last:border-0">
+					<td v-if="selected" class="py-3 pl-3">
+						<SelectCheckbox :checked="selected.has(k.id)" :label="`Select ${k.name}`" @toggle="emit('toggle', k.id)" />
+					</td>
 					<td class="px-4 py-3">
 						<div class="flex flex-col">
 							<span class="font-medium">{{ k.name }}</span>

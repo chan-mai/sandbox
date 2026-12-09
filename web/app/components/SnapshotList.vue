@@ -28,6 +28,30 @@ const { refresh } = usePolling(async () => {
 	}
 }, 10000);
 
+const { selected, allSelected, someSelected, toggle, toggleAll, clear } = useSelection(() => (snapshots.value ?? []).map(s => s.id));
+const bulkPending = ref(false);
+const bulkDeleting = ref(false);
+
+async function confirmBulkDelete(): Promise<void> {
+	bulkPending.value = true;
+	try {
+		const { ok, error } = await runBulk([...selected.value], id =>
+			api(`${base.value}/snapshots/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+		);
+		if (error !== undefined) {
+			toast.error(error);
+		}
+		if (ok > 0) {
+			toast.info(`${plural(ok, 'snapshot')} deleted`);
+		}
+		bulkDeleting.value = false;
+		clear();
+		await refresh();
+	} finally {
+		bulkPending.value = false;
+	}
+}
+
 async function restore(egressPolicy: string, env: Record<string, string>): Promise<void> {
 	const s = restoring.value;
 	if (s === undefined) {
@@ -66,11 +90,18 @@ async function confirmDelete(): Promise<void> {
 
 <template>
 	<div class="flex flex-col gap-5 p-4 sm:p-6">
-		<PageHeader :title="admin ? 'All snapshots' : 'Snapshots'" :count="snapshots?.length" />
+		<PageHeader :title="admin ? 'All snapshots' : 'Snapshots'" :count="snapshots?.length">
+			<BulkBar v-if="selected.size > 0" :count="selected.size" @clear="clear">
+				<AppButton variant="danger" icon="lucide:trash-2" :disabled="bulkPending" @click="bulkDeleting = true">Delete</AppButton>
+			</BulkBar>
+		</PageHeader>
 		<div class="overflow-x-auto rounded-2xl border border-line">
 			<table class="w-full border-collapse text-left whitespace-nowrap">
 				<thead class="text-[11px] tracking-wider text-subtle uppercase">
 					<tr class="border-b border-line">
+						<th class="w-10 pl-3">
+							<SelectCheckbox :checked="allSelected" :indeterminate="someSelected" label="Select all snapshots" @toggle="toggleAll" />
+						</th>
 						<th class="px-4 py-2.5 font-medium">ID</th>
 						<th v-if="admin" class="px-4 py-2.5 font-medium">Owner</th>
 						<th v-if="admin" class="px-4 py-2.5 font-medium">Node</th>
@@ -83,6 +114,9 @@ async function confirmDelete(): Promise<void> {
 				</thead>
 				<tbody ref="rows">
 					<tr v-for="s in snapshots" :key="s.id" class="border-b border-line last:border-0">
+						<td class="py-3 pl-3">
+							<SelectCheckbox :checked="selected.has(s.id)" :label="`Select ${s.id}`" @toggle="toggle(s.id)" />
+						</td>
 						<td class="px-4 py-3 font-mono font-medium">{{ s.id }}</td>
 						<td v-if="admin" class="px-4 py-3" :class="s.owner ? '' : 'text-subtle'">{{ s.owner ?? '—' }}</td>
 						<td v-if="admin" class="px-4 py-3 text-muted">{{ s.node ?? '—' }}</td>
@@ -124,6 +158,16 @@ async function confirmDelete(): Promise<void> {
 			@confirm="confirmDelete"
 		>
 			<span class="font-mono text-fg">{{ deleting?.id }}</span> is deleted permanently.
+		</ConfirmDialog>
+		<ConfirmDialog
+			:open="bulkDeleting"
+			title="Delete snapshots"
+			confirm-label="Delete"
+			:pending="bulkPending"
+			@close="bulkDeleting = false"
+			@confirm="confirmBulkDelete"
+		>
+			<span class="text-fg">{{ plural(selected.size, 'snapshot') }}</span> {{ selected.size === 1 ? 'is' : 'are' }} deleted permanently.
 		</ConfirmDialog>
 	</div>
 </template>

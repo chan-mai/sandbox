@@ -50,3 +50,7 @@ export function formatDuration(seconds: number): string {
 	}
 	return seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`;
 }
+
+export function plural(n: number, noun: string): string {
+	return `${n} ${n === 1 ? noun : `${noun}s`}`;
+}
