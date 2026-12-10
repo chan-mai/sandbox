@@ -26,11 +26,30 @@ jobs:
       - run: pnpm run format:check
       - run: pnpm test
 
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run lint
+      - run: pnpm run format:check
+      - run: pnpm run build
+
   go:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        module: [orchestrator, gateway]
+        module: [orchestrator, gateway, agent]
     defaults:
       run:
         working-directory: ${{ matrix.module }}
