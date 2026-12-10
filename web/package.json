@@ -42,7 +42,7 @@
 		"oxlint": "^1.96.0",
 		"oxlint-plugin-vize": "0.853.0",
 		"tsrs": "7.1.0-rc.1",
-		"typescript": "^6.0.3",
+		"typescript": "^7.0.2",
 		"vize": "0.853.0"
 	},
 	"engines": {
