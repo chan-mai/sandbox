@@ -93,6 +93,9 @@ func (s *Server) Handler() http.Handler {
 	adminSession := func(h http.HandlerFunc) http.Handler { return s.authenticate(requireAdmin(requireSession(h))) }
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
 	mux.HandleFunc("POST /v1/auth/passkey/login/options", s.loginOptions)
 	mux.HandleFunc("POST /v1/auth/passkey/login", s.login)
 	mux.HandleFunc("GET /v1/auth/setup", s.setup)
@@ -549,6 +552,9 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
 		next.ServeHTTP(rec, r)
+		if r.URL.Path == "/healthz" && rec.code == http.StatusOK {
+			return
+		}
 		s.log.Info("http", "method", r.Method, "path", r.URL.Path, "status", rec.code, "elapsed", time.Since(start))
 	})
 }

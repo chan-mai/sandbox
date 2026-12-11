@@ -202,3 +202,12 @@ func TestRewriteTargets(t *testing.T) {
 		t.Error("devtoolsFrontendUrl should be removed")
 	}
 }
+
+func TestHealthzWithoutAuth(t *testing.T) {
+	s, _ := newAccountServer(t)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/healthz", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ok"`) {
+		t.Errorf("healthz: %d %s", w.Code, w.Body.String())
+	}
+}

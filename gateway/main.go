@@ -21,6 +21,7 @@ import (
 	"github.com/chan-mai/sandbox/gateway/internal/account"
 	"github.com/chan-mai/sandbox/gateway/internal/api"
 	"github.com/chan-mai/sandbox/gateway/internal/cluster"
+	"github.com/chan-mai/sandbox/gateway/internal/metrics"
 	"github.com/chan-mai/sandbox/gateway/internal/pki"
 )
 
@@ -46,6 +47,7 @@ func main() {
 	tunnelListen := flag.String("tunnel-listen", ":7443", "listen address for orchestrator tunnels (mTLS)")
 	tunnelAdvertise := flag.String("tunnel-advertise", "", "host:port orchestrators connect to, shown in join commands; defaults to the web UI host and the -tunnel-listen port")
 	adminSocket := flag.String("admin-socket", defaultAdminSocket, "unix socket for host-local admin commands 'gateway invite', 'gateway enroll' and 'gateway add-node', empty disables")
+	metricsListen := flag.String("metrics-listen", "", "listen address for Prometheus metrics at /metrics, empty disables")
 	previewDomain := flag.String("preview-domain", "localhost", "domain for port previews served at p<port>-<vm-id>.<domain>, empty disables")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -54,7 +56,7 @@ func main() {
 		fmt.Println(version)
 		return
 	}
-	cfg := config{stateDir: *stateDir, listen: *listen, tunnelListen: *tunnelListen, tunnelAdvertise: *tunnelAdvertise, adminSocket: *adminSocket, previewDomain: *previewDomain}
+	cfg := config{stateDir: *stateDir, listen: *listen, tunnelListen: *tunnelListen, tunnelAdvertise: *tunnelAdvertise, adminSocket: *adminSocket, metricsListen: *metricsListen, previewDomain: *previewDomain}
 	if err := run(log, cfg); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
@@ -77,6 +79,7 @@ type config struct {
 	tunnelListen    string
 	tunnelAdvertise string
 	adminSocket     string
+	metricsListen   string
 	previewDomain   string
 }
 
@@ -154,12 +157,13 @@ func run(log *slog.Logger, cfg config) error {
 		return err
 	}
 
+	m := metrics.New(c)
 	srv := &http.Server{
 		Addr:              cfg.listen,
-		Handler:           s.Handler(),
+		Handler:           m.Instrument(s.Handler()),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	errc := make(chan error, 3)
+	errc := make(chan error, 4)
 	go func() {
 		log.Info("listening", "addr", cfg.listen, "state_dir", cfg.stateDir)
 		errc <- srv.ListenAndServe()
@@ -177,6 +181,16 @@ func run(log *slog.Logger, cfg config) error {
 			errc <- adminSrv.Serve(adminLn)
 		}()
 	}
+	var metricsSrv *http.Server
+	if cfg.metricsListen != "" {
+		mux := http.NewServeMux()
+		mux.Handle("GET /metrics", m.Handler())
+		metricsSrv = &http.Server{Addr: cfg.metricsListen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			log.Info("metrics listening", "addr", cfg.metricsListen)
+			errc <- metricsSrv.ListenAndServe()
+		}()
+	}
 	select {
 	case err := <-errc:
 		return err
@@ -186,6 +200,9 @@ func run(log *slog.Logger, cfg config) error {
 	defer cancel()
 	if adminSrv != nil {
 		adminSrv.Shutdown(shutdownCtx)
+	}
+	if metricsSrv != nil {
+		metricsSrv.Shutdown(shutdownCtx)
 	}
 	return srv.Shutdown(shutdownCtx)
 }

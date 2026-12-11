@@ -11,7 +11,7 @@ buildGoModule {
     fileset = ../../../gateway;
   };
 
-  vendorHash = "sha256-WBE8OU+tywjWqW3MSp871hDDQd3dSLpLhjHFu8/9cgE=";
+  vendorHash = "sha256-U8ZGedQlAEaDAN/botiz/5wzTsSR4rCPxe+zZZ9gp6I=";
 
   env.CGO_ENABLED = 0;
 
