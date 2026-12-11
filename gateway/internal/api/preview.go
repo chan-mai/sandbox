@@ -101,7 +101,7 @@ func (s *Server) proxyPreview(w http.ResponseWriter, r *http.Request, id string,
 			Value:    token,
 			Path:     "/",
 			HttpOnly: true,
-			Secure:   r.TLS != nil,
+			Secure:   secureRequest(r),
 			SameSite: http.SameSiteLaxMode,
 		})
 	}

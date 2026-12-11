@@ -79,8 +79,17 @@ func (s *Server) accessTTL(w http.ResponseWriter, r *http.Request) (time.Duratio
 
 func vmPrefix(id string) string { return "/vms/" + id + "/" }
 
-func scheme(r *http.Request, plain string) string {
+// TLS終端したリバースプロキシ経由を含む, 先頭のプロキシの値を使用
+func secureRequest(r *http.Request) bool {
 	if r.TLS != nil {
+		return true
+	}
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
+}
+
+func scheme(r *http.Request, plain string) string {
+	if secureRequest(r) {
 		return plain + "s"
 	}
 	return plain
@@ -129,7 +138,7 @@ func (s *Server) proxyVM(name string, scope Scope, port int) http.HandlerFunc {
 				Value:    token,
 				Path:     vmPrefix(id) + name,
 				HttpOnly: true,
-				Secure:   r.TLS != nil,
+				Secure:   secureRequest(r),
 				SameSite: http.SameSiteLaxMode,
 			})
 		}

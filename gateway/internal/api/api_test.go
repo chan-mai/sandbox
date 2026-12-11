@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -145,6 +146,34 @@ func TestAuthorizeVMScopes(t *testing.T) {
 		}
 		if code != c.want {
 			t.Errorf("%s: status %d, want %d", c.name, code, c.want)
+		}
+	}
+}
+
+func TestScheme(t *testing.T) {
+	cases := []struct {
+		proto string
+		tls   bool
+		want  string
+	}{
+		{"", false, "ws"},
+		{"", true, "wss"},
+		{"https", false, "wss"},
+		{"HTTPS", false, "wss"},
+		{"https, http", false, "wss"},
+		{"http, https", false, "ws"},
+		{"http", false, "ws"},
+	}
+	for _, c := range cases {
+		r := httptest.NewRequest("GET", "/", nil)
+		if c.proto != "" {
+			r.Header.Set("X-Forwarded-Proto", c.proto)
+		}
+		if c.tls {
+			r.TLS = &tls.ConnectionState{}
+		}
+		if got := scheme(r, "ws"); got != c.want {
+			t.Errorf("proto %q tls %v: %s, want %s", c.proto, c.tls, got, c.want)
 		}
 	}
 }
