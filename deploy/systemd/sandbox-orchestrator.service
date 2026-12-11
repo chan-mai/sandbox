@@ -1,0 +1,16 @@
+[Unit]
+Description=Sandbox orchestrator
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# SANDBOX_IMAGE必須, ORCHESTRATOR_ARGSで追加のオプション
+EnvironmentFile=/etc/sandbox/orchestrator.env
+ExecStart=/usr/local/bin/orchestrator -image ${SANDBOX_IMAGE} -state-dir /var/lib/sandbox $ORCHESTRATOR_ARGS
+Restart=on-failure
+# 停止, 再起動時にVM, egressプロキシ, uffd handlerを維持
+KillMode=process
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+[Unit]
+Description=Sandbox web UI
+Wants=network-online.target
+After=network-online.target sandbox-gateway.service
+
+[Service]
+Environment=HOST=127.0.0.1
+Environment=PORT=3000
+Environment=NUXT_SANDBOX_API_URL=http://127.0.0.1:7070
+ExecStart=/usr/bin/node /opt/sandbox-web/server/index.mjs
+Restart=on-failure
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

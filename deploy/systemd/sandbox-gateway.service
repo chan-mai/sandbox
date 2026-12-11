@@ -1,0 +1,27 @@
+[Unit]
+Description=Sandbox gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# SANDBOX_WEBAUTHN_ORIGIN必須, GATEWAY_ARGSで追加のオプション
+EnvironmentFile=/etc/sandbox/gateway.env
+ExecStart=/usr/local/bin/gateway -state-dir /var/lib/sandbox-gateway -listen 127.0.0.1:7070 $GATEWAY_ARGS
+Restart=on-failure
+DynamicUser=yes
+StateDirectory=sandbox-gateway
+StateDirectoryMode=0700
+RuntimeDirectory=sandbox-gateway
+RuntimeDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

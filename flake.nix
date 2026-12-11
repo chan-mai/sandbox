@@ -34,6 +34,32 @@
         map (system: lib.nameValuePair "sandbox-${system}" (mkSandbox system)) linuxSystems
       );
 
+      # packageの既定値はこのflakeのパッケージ
+      nixosModules =
+        let
+          withPackage =
+            name: module:
+            { pkgs, ... }:
+            {
+              imports = [ module ];
+              services."sandbox-${name}".package =
+                lib.mkDefault
+                  self.packages.${pkgs.stdenv.hostPlatform.system}.${name};
+            };
+        in
+        rec {
+          gateway = withPackage "gateway" ./nix/modules/gateway.nix;
+          orchestrator = withPackage "orchestrator" ./nix/modules/orchestrator.nix;
+          web = ./nix/modules/web.nix;
+          default = {
+            imports = [
+              gateway
+              orchestrator
+              web
+            ];
+          };
+        };
+
       packages = lib.genAttrs linuxSystems (
         system:
         let
