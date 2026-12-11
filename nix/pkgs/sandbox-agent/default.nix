@@ -8,7 +8,7 @@ buildGoModule {
     fileset = ../../../agent;
   };
 
-  vendorHash = "sha256-LjM5B6PRL6rNAJ43+RBzKmRsPTNgE+TMeLkUfOVidqs=";
+  vendorHash = "sha256-656jkoRCREjTVxF979DY1nLbax/VmSijClt7dlRhN5Q=";
 
   env.CGO_ENABLED = 0;
 
