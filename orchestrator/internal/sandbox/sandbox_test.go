@@ -701,6 +701,84 @@ func TestPIDRunning(t *testing.T) {
 	}
 }
 
+// comm, --idがjailer起動のfirecrackerと同じプロセス
+func fakeJailed(t *testing.T, id string) *exec.Cmd {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "firecracker")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nread x\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "--id", id)
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	for deadline := time.Now().Add(5 * time.Second); jailedVMID(cmd.Process.Pid) != id; {
+		if time.Now().After(deadline) {
+			t.Fatal("fake firecracker not detected")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return cmd
+}
+
+func exited(cmd *exec.Cmd) bool {
+	done := make(chan struct{})
+	go func() {
+		cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(5 * time.Second):
+		return false
+	}
+}
+
+func TestKillUntrackedProcess(t *testing.T) {
+	m := newGenManager(t)
+	m.hugeUsed = map[string]int{}
+	e := &vmEntry{vm: VM{ID: "vm-0000000e"}, dir: t.TempDir()}
+	cmd := fakeJailed(t, e.vm.ID)
+	m.kill(e)
+	if !exited(cmd) {
+		t.Error("untracked process kept")
+	}
+}
+
+func TestKillStrayProcesses(t *testing.T) {
+	m := newGenManager(t)
+	tracked := fakeJailed(t, "vm-00000010")
+	m.vms["vm-00000010"] = &vmEntry{
+		vm:  VM{ID: "vm-00000010", PID: tracked.Process.Pid},
+		dir: filepath.Join(t.TempDir(), "vm-00000010"),
+	}
+	untracked := fakeJailed(t, "vm-00000011")
+	deleted := fakeJailed(t, "vm-00000012")
+	m.vms["vm-00000011"] = &vmEntry{vm: VM{ID: "vm-00000011"}, dir: filepath.Join(t.TempDir(), "vm-00000011")}
+	m.killStrayProcesses(map[string][]int{
+		"vm-00000010": {tracked.Process.Pid},
+		"vm-00000011": {untracked.Process.Pid},
+		"vm-00000012": {deleted.Process.Pid},
+	})
+	if !exited(untracked) {
+		t.Error("untracked process of known vm kept")
+	}
+	if !exited(deleted) {
+		t.Error("process of deleted vm kept")
+	}
+	if jailedVMID(tracked.Process.Pid) != "vm-00000010" {
+		t.Error("tracked process killed")
+	}
+}
+
 func TestRenameOwner(t *testing.T) {
 	m := newGenManager(t)
 	for i, owner := range []string{"bob", "alice"} {

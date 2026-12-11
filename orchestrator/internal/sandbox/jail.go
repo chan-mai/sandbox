@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const (
@@ -142,6 +144,81 @@ func pidRunning(pid int) bool {
 	}
 	i := bytes.LastIndexByte(stat, ')')
 	return i >= 0 && i+2 < len(stat) && stat[i+2] != 'Z'
+}
+
+// exec前のjailer名の子含む, ゾンビは空文字
+func jailedVMID(pid int) string {
+	comm, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/comm")
+	if err != nil {
+		return ""
+	}
+	switch string(bytes.TrimSpace(comm)) {
+	case "firecracker", "jailer":
+	default:
+		return ""
+	}
+	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err != nil {
+		return ""
+	}
+	args := strings.Split(string(cmdline), "\x00")
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--id" && validID("vm", args[i+1]) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func jailedProcesses() map[string][]int {
+	out := map[string][]int{}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return out
+	}
+	for _, ent := range entries {
+		pid, err := strconv.Atoi(ent.Name())
+		if err != nil {
+			continue
+		}
+		if id := jailedVMID(pid); id != "" {
+			out[id] = append(out[id], pid)
+		}
+	}
+	return out
+}
+
+// PID未記録のプロセス, jailer待ちタイムアウト時等
+func (m *Manager) killStray(id string, pids []int) {
+	for _, pid := range pids {
+		m.log.Warn("killing untracked vm process", "vm", id, "pid", pid)
+		// PID namespaceのinitは親namespaceからのSIGTERM無視
+		syscall.Kill(pid, syscall.SIGKILL)
+	}
+	deadline := time.Now().Add(apiWaitTimeout)
+	for _, pid := range pids {
+		for jailedVMID(pid) == id {
+			if time.Now().After(deadline) {
+				m.log.Error("untracked vm process did not exit", "vm", id, "pid", pid)
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+}
+
+func (m *Manager) killStrayProcesses(procs map[string][]int) {
+	for id, pids := range procs {
+		m.mu.Lock()
+		e, ok := m.vms[id]
+		m.mu.Unlock()
+		if ok && processAlive(e.vm.PID, e.dir) {
+			pids = slices.DeleteFunc(slices.Clone(pids), func(p int) bool { return p == e.vm.PID })
+		}
+		if len(pids) > 0 {
+			m.killStray(id, pids)
+		}
+	}
 }
 
 // 専用mount namespace内で実行, firecracker終了時にマウント消滅

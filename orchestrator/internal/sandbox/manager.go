@@ -229,6 +229,8 @@ func NewManager(ctx context.Context, imageSource string, root string, log *slog.
 	if err := m.load(); err != nil {
 		return nil, err
 	}
+	// netns, cgroupの削除前に終了
+	m.killStrayProcesses(jailedProcesses())
 	m.pruneNetns()
 	m.updateNetworks()
 	if opts.Egress != nil {
@@ -263,6 +265,14 @@ func (m *Manager) load() error {
 		dir := filepath.Join(m.vmsDir(), ent.Name())
 		var vm VM
 		if err := readJSON(filepath.Join(dir, vmFile), &vm); err != nil {
+			// subvolume作成直後, vm.json書込み前の異常終了
+			if errors.Is(err, os.ErrNotExist) {
+				m.log.Info("removing vm directory without vm.json", "dir", dir)
+				if err := deleteSubvolume(dir); err != nil {
+					m.log.Error("delete vm directory", "dir", dir, "err", err)
+				}
+				continue
+			}
 			m.log.Warn("skip vm directory", "dir", dir, "err", err)
 			continue
 		}
@@ -859,6 +869,7 @@ func (m *Manager) kill(e *vmEntry) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
+	m.killStray(e.vm.ID, jailedProcesses()[e.vm.ID])
 	e.vm.PID = 0
 	m.releaseHugePages(e.vm.ID)
 }

@@ -388,6 +388,9 @@ func (c *Cluster) DeleteNode(id string) error {
 		}
 	}
 	c.mu.Unlock()
+	if err := c.egress.prune(id, nil); err != nil {
+		c.log.Error("prune egress policies", "node", id, "err", err)
+	}
 	if n != nil {
 		for _, t := range n.tunnels {
 			t.close()

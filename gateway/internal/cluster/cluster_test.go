@@ -440,11 +440,17 @@ func TestMultiNode(t *testing.T) {
 	g.connect(t, c1, n1.handler())
 	waitFor(t, "n1 reconnected", func() bool { return g.status("n1") == StatusOnline })
 
+	if err := g.c.egress.set(a.ID, idOf(g, "n2"), "", json.RawMessage(`{"rules":[{"host":"*"}]}`)); err != nil {
+		t.Fatal(err)
+	}
 	if err := g.c.DeleteNode(idOf(g, "n2")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.c.GetVM(ctx, a.ID, false); !errors.Is(err, apierr.ErrNotFound) {
 		t.Errorf("vm of deleted node: %v", err)
+	}
+	if _, ok := g.c.egress.get(a.ID); ok {
+		t.Error("egress of deleted node kept")
 	}
 	if _, err := g.c.NodeByName("n2"); err == nil {
 		t.Error("deleted node listed")

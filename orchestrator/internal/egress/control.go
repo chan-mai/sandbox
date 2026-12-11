@@ -12,12 +12,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -190,11 +192,13 @@ type Controller struct {
 	mu       sync.Mutex
 	nets     map[string]VMNetwork
 	policies map[string]*Policy
-	certPEM  []byte
-	rootPEM  []byte
-	bootID   string
-	started  bool
-	onRoot   func()
+	// 登録解除の送信失敗分, 監視周期で再送
+	unregister map[string]bool
+	certPEM    []byte
+	rootPEM    []byte
+	bootID     string
+	started    bool
+	onRoot     func()
 }
 
 func NewController(exe, dir, version string, log *slog.Logger) (*Controller, error) {
@@ -205,7 +209,7 @@ func NewController(exe, dir, version string, log *slog.Logger) (*Controller, err
 	if err != nil {
 		return nil, err
 	}
-	c := &Controller{exe: exe, dir: dir, version: version, log: log, key: key, keyPEM: keyPEM, nets: map[string]VMNetwork{}, policies: map[string]*Policy{}}
+	c := &Controller{exe: exe, dir: dir, version: version, log: log, key: key, keyPEM: keyPEM, nets: map[string]VMNetwork{}, policies: map[string]*Policy{}, unregister: map[string]bool{}}
 	sock := filepath.Join(dir, controlSocket)
 	c.client = &http.Client{
 		Timeout: 10 * time.Second,
@@ -273,6 +277,7 @@ func (c *Controller) SetCA(certPEM, rootPEM []byte) error {
 func (c *Controller) RegisterVM(id string, n VMNetwork) {
 	c.mu.Lock()
 	c.nets[id] = n
+	delete(c.unregister, id)
 	pol := c.policies[id]
 	started := c.started
 	c.mu.Unlock()
@@ -299,7 +304,36 @@ func (c *Controller) UnregisterVM(id string) {
 	if started {
 		if err := c.do(http.MethodDelete, "/v1/vms/"+id, nil); err != nil {
 			c.log.Warn("unregister vm from egress proxy", "vm", id, "err", err)
+			c.mu.Lock()
+			if _, ok := c.nets[id]; !ok {
+				c.unregister[id] = true
+			}
+			c.mu.Unlock()
 		}
+	}
+}
+
+func (c *Controller) retryUnregister() {
+	c.mu.Lock()
+	ids := slices.Collect(maps.Keys(c.unregister))
+	c.mu.Unlock()
+	for _, id := range ids {
+		c.mu.Lock()
+		_, registered := c.nets[id]
+		if registered {
+			delete(c.unregister, id)
+		}
+		c.mu.Unlock()
+		if registered {
+			continue
+		}
+		if err := c.do(http.MethodDelete, "/v1/vms/"+id, nil); err != nil {
+			c.log.Warn("unregister vm from egress proxy", "vm", id, "err", err)
+			continue
+		}
+		c.mu.Lock()
+		delete(c.unregister, id)
+		c.mu.Unlock()
 	}
 }
 
@@ -343,7 +377,9 @@ func (c *Controller) monitor(ctx context.Context) {
 		}
 		if _, err := c.ensureProxy(); err != nil {
 			c.log.Error("egress proxy", "err", err)
+			continue
 		}
+		c.retryUnregister()
 	}
 }
 
