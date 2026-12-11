@@ -7,26 +7,69 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  # fetch-metadataは他者のコミット追加後に出力が空
+  meta:
     if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      package-ecosystem: ${{ steps.meta.outputs.package-ecosystem }}
+      update-type: ${{ steps.meta.outputs.update-type }}
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@v3.1.0
+
+  vendor-hash:
+    needs: meta
+    if: needs.meta.outputs.package-ecosystem == 'gomod'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.push.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.head_ref }}
+      - uses: cachix/install-nix-action@v32.1.0
+      - run: |
+          for attr in agent gateway orchestrator; do
+            nix run nixpkgs#nix-update -- --flake --version=skip "$attr"
+          done
+      # [dependabot skip]でDependabotのrebase継続
+      - id: push
+        run: |
+          if ! git diff --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -am 'build(deps): vendorHash更新 [dependabot skip]'
+            git push
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: [meta, vendor-hash]
+    if: ${{ !cancelled() && needs.meta.result == 'success' && needs.vendor-hash.result != 'failure' }}
     uses: ./.github/workflows/check.yaml
+    with:
+      ref: ${{ needs.vendor-hash.outputs.sha }}
 
   merge:
-    needs: check
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    needs: [meta, vendor-hash, check]
+    if: ${{ !cancelled() && needs.check.result == 'success' && (needs.meta.outputs.update-type == 'version-update:semver-minor' || needs.meta.outputs.update-type == 'version-update:semver-patch') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
       actions: write
     steps:
-      - id: meta
-        uses: dependabot/fetch-metadata@v3.1.0
-      - if: steps.meta.outputs.update-type == 'version-update:semver-minor' || steps.meta.outputs.update-type == 'version-update:semver-patch'
-        # GITHUB_TOKENでのpushはpushトリガ対象外になるらしいので保険
-        run: |
-          gh pr merge --squash "$PR_URL"
+      # GITHUB_TOKENでのpushはpushトリガ対象外になるらしいので保険
+      - run: |
+          gh pr merge --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
           gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref develop
         env:
+          HEAD_SHA: ${{ needs.vendor-hash.outputs.sha || github.event.pull_request.head.sha }}
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
