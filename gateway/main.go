@@ -23,6 +23,7 @@ import (
 	"github.com/chan-mai/sandbox/gateway/internal/cluster"
 	"github.com/chan-mai/sandbox/gateway/internal/metrics"
 	"github.com/chan-mai/sandbox/gateway/internal/pki"
+	"github.com/chan-mai/sandbox/gateway/internal/schema"
 )
 
 // リリース時に-ldflags -Xで設定
@@ -120,6 +121,9 @@ func run(log *slog.Logger, cfg config) error {
 			return err
 		}
 		defer adminLn.Close()
+	}
+	if err := schema.Ensure(cfg.stateDir, nil); err != nil {
+		return err
 	}
 	ca, err := pki.LoadCA(cfg.stateDir)
 	if err != nil {

@@ -34,15 +34,19 @@ func New(m *sandbox.Manager, eg *egress.Controller, log *slog.Logger, version st
 	return &Server{m: m, egress: eg, log: log, version: version}
 }
 
+// gatewayと非互換の変更時に加算
+const APIVersion = 1
+
 type nodeInfo struct {
-	Version  string           `json:"version"`
-	Capacity sandbox.Capacity `json:"capacity"`
+	Version    string           `json:"version"`
+	APIVersion int              `json:"api_version"`
+	Capacity   sandbox.Capacity `json:"capacity"`
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/node", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, nodeInfo{Version: s.version, Capacity: s.m.Capacity()})
+		writeJSON(w, http.StatusOK, nodeInfo{Version: s.version, APIVersion: APIVersion, Capacity: s.m.Capacity()})
 	})
 	mux.HandleFunc("GET /v1/images", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.m.ListImages())

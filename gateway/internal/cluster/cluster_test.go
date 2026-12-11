@@ -41,6 +41,8 @@ type fakeNode struct {
 	caKey    *ecdsa.PrivateKey
 	caCert   string
 	caRoot   string
+	// 互換バージョン未対応のorchestratorの模擬
+	noAPIVersion bool
 }
 
 func (f *fakeNode) handler() http.Handler {
@@ -48,7 +50,11 @@ func (f *fakeNode) handler() http.Handler {
 	mux.HandleFunc("GET /v1/node", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		json.NewEncoder(w).Encode(NodeInfo{Version: "test", Capacity: Capacity{MemoryFreeMiB: f.free, Shapes: []Shape{{2, 2048}, {4, 4096}}}})
+		info := NodeInfo{Version: "test", APIVersion: minNodeAPIVersion, Capacity: Capacity{MemoryFreeMiB: f.free, Shapes: []Shape{{2, 2048}, {4, 4096}}}}
+		if f.noAPIVersion {
+			info.APIVersion = 0
+		}
+		json.NewEncoder(w).Encode(info)
 	})
 	mux.HandleFunc("GET /v1/vms", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -558,6 +564,23 @@ func TestUnregisteredCertRejected(t *testing.T) {
 	}
 	if len(g.c.Nodes()) != 0 {
 		t.Error("node registered")
+	}
+}
+
+func TestOldNodeAPIRejected(t *testing.T) {
+	g := newTestGateway(t)
+	cred := g.join(t, "n1")
+	defer g.connect(t, cred, (&fakeNode{vms: map[string]VM{}, noAPIVersion: true}).handler())()
+	waitFor(t, "node info", func() bool {
+		v, _ := g.c.NodeByName("n1")
+		return v.Version == "test"
+	})
+	time.Sleep(100 * time.Millisecond)
+	if s := g.status("n1"); s != StatusOffline {
+		t.Errorf("status %s, want offline", s)
+	}
+	if ids := g.c.candidates(CreateRequest{}); len(ids) != 0 {
+		t.Errorf("candidates %v", ids)
 	}
 }
 

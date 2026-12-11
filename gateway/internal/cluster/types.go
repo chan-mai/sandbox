@@ -56,10 +56,15 @@ type Capacity struct {
 	DiskFreeBytes int64 `json:"disk_free_bytes,omitempty"`
 }
 
+// 未満のorchestratorは接続拒否
+const minNodeAPIVersion = 1
+
 // GET /v1/nodeの応答
 type NodeInfo struct {
-	Version  string   `json:"version"`
-	Capacity Capacity `json:"capacity"`
+	Version string `json:"version"`
+	// 未対応のorchestratorは0
+	APIVersion int      `json:"api_version"`
+	Capacity   Capacity `json:"capacity"`
 }
 
 type NodeStatus string

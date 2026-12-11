@@ -18,6 +18,7 @@ import (
 	"github.com/chan-mai/sandbox/orchestrator/internal/node"
 	"github.com/chan-mai/sandbox/orchestrator/internal/nodeapi"
 	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
+	"github.com/chan-mai/sandbox/orchestrator/internal/schema"
 	"github.com/chan-mai/sandbox/orchestrator/internal/uffd"
 )
 
@@ -141,6 +142,9 @@ func run(log *slog.Logger, image, stateDir string, opts sandbox.Options) error {
 		return err
 	}
 	defer unlock()
+	if err := schema.Ensure(stateDir, nil); err != nil {
+		return err
+	}
 	id, err := node.Load(nodeDir(stateDir), log)
 	if err != nil {
 		return err

@@ -151,6 +151,17 @@ func (c *Cluster) checkNodes(ctx context.Context, withIndex bool) {
 	wg.Wait()
 }
 
+func (c *Cluster) fetchInfo(ctx context.Context, t *tunnel, id string) (NodeInfo, error) {
+	var info NodeInfo
+	res, err := c.send(ctx, t, id, http.MethodGet, "/v1/node", nil)
+	if err != nil {
+		return info, err
+	}
+	defer res.Body.Close()
+	err = json.NewDecoder(res.Body).Decode(&info)
+	return info, err
+}
+
 func (c *Cluster) refreshInfo(ctx context.Context, id string) error {
 	var info NodeInfo
 	if err := c.call(ctx, id, http.MethodGet, "/v1/node", nil, &info); err != nil {
@@ -234,6 +245,10 @@ func (c *Cluster) request(ctx context.Context, id, method, path string, body any
 	if err != nil {
 		return nil, err
 	}
+	return c.send(ctx, t, id, method, path, body)
+}
+
+func (c *Cluster) send(ctx context.Context, t *tunnel, id, method, path string, body any) (*http.Response, error) {
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)

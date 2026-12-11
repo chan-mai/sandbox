@@ -130,6 +130,12 @@ func (c *Cluster) attach(ctx context.Context, tc *tls.Conn, leaf *x509.Certifica
 		return
 	}
 	t := &tunnel{cc: cc, conn: tc, connectedAt: time.Now(), expiresAt: leaf.NotAfter}
+	info, err := c.fetchInfo(ctx, t, id)
+	if err != nil {
+		c.log.Warn("node info failed, closing tunnel", "node", id, "err", err)
+		t.close()
+		return
+	}
 	c.mu.Lock()
 	n, ok := c.nodes[id]
 	if !ok {
@@ -137,17 +143,23 @@ func (c *Cluster) attach(ctx context.Context, tc *tls.Conn, leaf *x509.Certifica
 		t.close()
 		return
 	}
+	n.info, n.lastSeen = &info, time.Now()
+	if info.APIVersion < minNodeAPIVersion {
+		c.mu.Unlock()
+		c.log.Error("node rejected, upgrade the orchestrator to the gateway release", "node", id, "name", n.Name,
+			"version", info.Version, "api_version", info.APIVersion, "required_api_version", minNodeAPIVersion)
+		t.close()
+		return
+	}
 	old := slices.Clone(n.tunnels)
 	n.tunnels = append(n.tunnels, t)
 	c.mu.Unlock()
-	c.log.Info("node connected", "node", id, "name", n.Name, "remote", tc.RemoteAddr(), "cert_expires_at", leaf.NotAfter)
+	c.log.Info("node connected", "node", id, "name", n.Name, "remote", tc.RemoteAddr(), "cert_expires_at", leaf.NotAfter,
+		"version", info.Version, "api_version", info.APIVersion)
 	for _, o := range old {
 		go c.drain(id, o)
 	}
 	go c.watch(id, t)
-	if err := c.refreshInfo(ctx, id); err != nil {
-		c.log.Warn("node info failed", "node", id, "err", err)
-	}
 	// 索引同期後, 削除済みVMの分を除いて再送
 	if c.syncIndex(ctx, id) {
 		c.syncEgress(ctx, id)
