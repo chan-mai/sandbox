@@ -78,6 +78,8 @@ type VM struct {
 	BaseBuilder bool `json:"base_builder,omitempty"`
 	// VM単位の環境変数のキー, 値はゲスト内のみ保持
 	EnvKeys []string `json:"env_keys,omitempty"`
+	// 停止, 休止の検出時刻, 起動時に消去
+	InactiveSince *time.Time `json:"inactive_since,omitempty"`
 }
 
 type VMStatus struct {
@@ -96,6 +98,8 @@ type Snapshot struct {
 	CreatedAt time.Time `json:"created_at"`
 	Image     ImageInfo `json:"image"`
 	Shape     Shape     `json:"shape"`
+	// 最後に復帰元となった時刻
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
 }
 
 type vmEntry struct {
@@ -121,6 +125,8 @@ type Options struct {
 	Base bool
 	// 0で自動休止無効
 	IdleHibernate time.Duration
+	// 停止, 休止中VMと未使用スナップショットの保持期間, 0で無効
+	DeleteUnused time.Duration
 	// VMごとにここから一意のuid/gid割当
 	JailUIDBase int
 	// イメージ既定値以外に作成を許可するvCPU数, メモリ量
@@ -247,6 +253,7 @@ func NewManager(ctx context.Context, imageSource string, root string, log *slog.
 	// 既定値以外は初回使用時に作成
 	m.ensureBase(m.allowedShapes()[0])
 	go m.idleLoop()
+	go m.housekeepLoop()
 	return m, nil
 }
 
@@ -486,6 +493,7 @@ func (m *Manager) Restore(ctx context.Context, snapID string, o CreateOptions) (
 	if err != nil {
 		return st, err
 	}
+	m.markSnapshotUsed(snapID, time.Now())
 	go m.ensureGuestCA(st.ID)
 	// スナップショット時点の環境変数を破棄
 	return m.finishEnv(ctx, st.ID, o.Env, true)
@@ -636,7 +644,16 @@ func (m *Manager) newVMDir(nv newVM) (*vmEntry, error) {
 }
 
 func (m *Manager) discard(e *vmEntry) {
+	m.discardIf(e, nil)
+}
+
+// condはe.mu取得後に評価
+func (m *Manager) discardIf(e *vmEntry, cond func() bool) bool {
 	e.mu.Lock()
+	if cond != nil && (e.deleted || !cond()) {
+		e.mu.Unlock()
+		return false
+	}
 	e.deleted = true
 	m.kill(e)
 	if m.opts.Egress != nil {
@@ -657,6 +674,7 @@ func (m *Manager) discard(e *vmEntry) {
 	m.actMu.Lock()
 	delete(m.activity, e.vm.ID)
 	m.actMu.Unlock()
+	return true
 }
 
 func (m *Manager) client(e *vmEntry) *firecracker.Client {
@@ -797,6 +815,7 @@ func (m *Manager) launch(ctx context.Context, e *vmEntry, withConfig bool) error
 		return fmt.Errorf("%w, see %s", err, filepath.Join(e.dir, consoleLog))
 	}
 	e.vm.PID = pid
+	e.vm.InactiveSince = nil
 	if err := writeJSON(filepath.Join(e.dir, vmFile), e.vm); err != nil {
 		return err
 	}

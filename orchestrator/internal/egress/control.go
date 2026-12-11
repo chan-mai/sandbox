@@ -24,6 +24,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/chan-mai/sandbox/orchestrator/internal/logfile"
 )
 
 // orchestrator自身を再実行するサブコマンド
@@ -374,6 +376,9 @@ func (c *Controller) monitor(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		}
+		if err := logfile.Rotate(filepath.Join(c.dir, proxyLog), logfile.MaxSize); err != nil {
+			c.log.Warn("rotate egress proxy log", "err", err)
 		}
 		if _, err := c.ensureProxy(); err != nil {
 			c.log.Error("egress proxy", "err", err)

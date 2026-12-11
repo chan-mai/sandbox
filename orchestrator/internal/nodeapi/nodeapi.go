@@ -134,6 +134,19 @@ func (s *Server) Handler() http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("POST /v1/owners/delete", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Owner string `json:"owner"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		if err := s.m.DeleteOwner(req.Owner); err != nil {
+			s.writeError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {
 			s.connect(w, r)

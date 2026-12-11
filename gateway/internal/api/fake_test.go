@@ -18,11 +18,12 @@ import (
 )
 
 type fakeBackend struct {
-	vms     map[string]cluster.VM
-	created []cluster.CreateRequest
-	renamed [][2]string
-	nodes   []cluster.NodeView
-	egress  map[string]string
+	vms           map[string]cluster.VM
+	created       []cluster.CreateRequest
+	renamed       [][2]string
+	deletedOwners []string
+	nodes         []cluster.NodeView
+	egress        map[string]string
 	// VM IDからowner/policy ID
 	attached map[string]string
 	policies []cluster.EgressPolicy
@@ -188,6 +189,16 @@ func (f *fakeBackend) HasOwner(owner string) bool {
 
 func (f *fakeBackend) RenameOwner(_ context.Context, from, to string) error {
 	f.renamed = append(f.renamed, [2]string{from, to})
+	return nil
+}
+
+func (f *fakeBackend) DeleteOwner(_ context.Context, owner string) error {
+	f.deletedOwners = append(f.deletedOwners, owner)
+	for id, v := range f.vms {
+		if v.Owner == owner {
+			delete(f.vms, id)
+		}
+	}
 	return nil
 }
 

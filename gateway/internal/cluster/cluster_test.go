@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -151,6 +152,14 @@ func (f *fakeNode) handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/vms/{id}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		delete(f.vms, r.PathValue("id"))
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/owners/delete", func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]string
+		json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		maps.DeleteFunc(f.vms, func(_ string, v VM) bool { return v.Owner == req["owner"] })
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -685,6 +694,63 @@ func TestEgress(t *testing.T) {
 	}
 	if len(reopened.data) != 0 {
 		t.Errorf("persisted entries: %v", reopened.data)
+	}
+}
+
+func TestDeleteOwner(t *testing.T) {
+	g := newTestGateway(t)
+	ctx := context.Background()
+	echo := echoServer(t)
+	n1 := &fakeNode{vms: map[string]VM{
+		"vm-00000001": {ID: "vm-00000001", Owner: "carol"},
+		"vm-00000002": {ID: "vm-00000002", Owner: "dave"},
+	}, free: 8192, echoAddr: echo}
+	n2 := &fakeNode{vms: map[string]VM{"vm-00000003": {ID: "vm-00000003", Owner: "carol"}}, free: 8192, echoAddr: echo}
+	c1, c2 := g.join(t, "n1"), g.join(t, "n2")
+	close1 := g.connect(t, c1, n1.handler())
+	g.connect(t, c2, n2.handler())
+	waitFor(t, "nodes online", func() bool { return g.status("n1") == StatusOnline && g.status("n2") == StatusOnline })
+	waitFor(t, "index synced", func() bool {
+		_, a := g.c.lookup(g.c.vms, "vm-00000001")
+		_, b := g.c.lookup(g.c.vms, "vm-00000003")
+		return a && b
+	})
+	p, err := g.c.CreateEgressPolicy(ctx, "carol", "web", json.RawMessage(`{"rules":[{"host":"*"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.c.egress.set("vm-00000001", idOf(g, "n1"), p.ID, p.Policy); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := g.c.DeleteOwner(ctx, ""); !errors.Is(err, apierr.ErrInvalid) {
+		t.Errorf("empty owner: %v", err)
+	}
+	close1()
+	waitFor(t, "n1 offline", func() bool { return g.status("n1") == StatusOffline })
+	if err := g.c.DeleteOwner(ctx, "carol"); !errors.Is(err, apierr.ErrUnavailable) {
+		t.Errorf("delete with offline node: %v", err)
+	}
+	if len(n2.vms) != 1 {
+		t.Error("deleted while a node is offline")
+	}
+	g.connect(t, c1, n1.handler())
+	waitFor(t, "n1 reconnected", func() bool { return g.status("n1") == StatusOnline })
+
+	if err := g.c.DeleteOwner(ctx, "carol"); err != nil {
+		t.Fatal(err)
+	}
+	if len(n1.vms) != 1 || len(n2.vms) != 0 {
+		t.Errorf("vms left: n1=%v n2=%v", n1.vms, n2.vms)
+	}
+	if g.c.HasOwner("carol") || !g.c.HasOwner("dave") {
+		t.Error("HasOwner after delete")
+	}
+	if _, ok := g.c.egress.get("vm-00000001"); ok {
+		t.Error("egress of deleted vm kept")
+	}
+	if _, err := g.c.GetEgressPolicy("carol", p.ID); !errors.Is(err, apierr.ErrNotFound) {
+		t.Errorf("policy of deleted owner: %v", err)
 	}
 }
 

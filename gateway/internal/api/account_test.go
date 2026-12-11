@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -245,6 +246,45 @@ func TestSetupEndpoints(t *testing.T) {
 	}
 	if code, _ := call("POST", "/v1/auth/passkey/enroll/options", `{"user":"bob"}`); code != http.StatusBadRequest {
 		t.Errorf("setup options after registration: %d", code)
+	}
+}
+
+func TestDeleteUserDeletesResources(t *testing.T) {
+	s, st := newAccountServer(t)
+	fb := s.b.(*fakeBackend)
+	fb.vms["vm-0000000a"] = cluster.VM{ID: "vm-0000000a", Owner: "bob", Node: "n1"}
+	fb.vms["vm-0000000b"] = cluster.VM{ID: "vm-0000000b", Owner: "alice", Node: "n1"}
+	fb.vms["vm-0000000c"] = cluster.VM{ID: "vm-0000000c", Owner: "ghost", Node: "n1"}
+	h := s.Handler()
+	session, _, _ := st.CreateSession("alice")
+	del := func(name string) int {
+		r := httptest.NewRequest("DELETE", "/v1/admin/users/"+name, nil)
+		r.Header.Set("Authorization", "Bearer "+session)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := del("bob"); code != http.StatusNoContent {
+		t.Fatalf("delete bob: %d", code)
+	}
+	if _, ok := fb.vms["vm-0000000a"]; ok {
+		t.Error("vm of deleted user kept")
+	}
+	if _, ok := fb.vms["vm-0000000b"]; !ok {
+		t.Error("vm of other user deleted")
+	}
+	if code := del("bob"); code != http.StatusNotFound {
+		t.Errorf("delete bob again: %d", code)
+	}
+	// アカウント削除済み, VM残存時の再実行
+	if code := del("ghost"); code != http.StatusNoContent {
+		t.Errorf("delete leftovers of ghost: %d", code)
+	}
+	if _, ok := fb.vms["vm-0000000c"]; ok {
+		t.Error("leftover vm kept")
+	}
+	if want := []string{"bob", "ghost"}; !slices.Equal(fb.deletedOwners, want) {
+		t.Errorf("deleted owners = %v, want %v", fb.deletedOwners, want)
 	}
 }
 

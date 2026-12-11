@@ -55,6 +55,7 @@ type Backend interface {
 	DialVM(ctx context.Context, vmID, transport string, port int) (net.Conn, error)
 	HasOwner(owner string) bool
 	RenameOwner(ctx context.Context, from, to string) error
+	DeleteOwner(ctx context.Context, owner string) error
 	Nodes() []cluster.NodeView
 	AddNode(name string) (cluster.AddedNode, error)
 	JoinToken(id string) (cluster.JoinToken, error)

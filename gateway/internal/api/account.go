@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -290,10 +291,23 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 	if !s.notSelf(w, r) {
 		return
 	}
-	s.logAdmin(r, r.PathValue("name"))
-	if err := s.accounts.DeleteUser(r.PathValue("name")); err != nil {
+	name := r.PathValue("name")
+	s.logAdmin(r, name)
+	err := s.accounts.DeleteUser(name)
+	// 前回の削除で残ったVM, スナップショットの再削除
+	if errors.Is(err, apierr.ErrNotFound) && s.b != nil && s.b.HasOwner(name) {
+		err = nil
+	}
+	if err != nil {
 		s.writeError(w, err)
 		return
+	}
+	if s.b != nil {
+		if err := s.b.DeleteOwner(context.WithoutCancel(r.Context()), name); err != nil {
+			s.log.Error("delete resources of user failed", "user", name, "err", err)
+			s.writeError(w, err)
+			return
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

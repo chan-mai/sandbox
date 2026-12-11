@@ -116,7 +116,7 @@ async function remove(path: string, done: () => void): Promise<void> {
 			@close="deletingUser = false"
 			@confirm="deleteUser"
 		>
-			<span class="text-fg">{{ name }}</span> and their passkeys and API keys are deleted. Their machines and snapshots remain.
+			<span class="text-fg">{{ name }}</span> and their passkeys, API keys, machines, snapshots, and egress policies are deleted.
 		</ConfirmDialog>
 		<ConfirmDialog
 			:open="deletingPasskey !== undefined"

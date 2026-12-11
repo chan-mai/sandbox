@@ -202,3 +202,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+
+  prune-image:
+    needs: [plan, release]
+    # 失敗したreleaseの再実行で使うmanifest保持
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.release.result == 'success' || needs.plan.outputs.version == '') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oras-project/setup-oras@v2.0.4
+      - run: oras login ghcr.io -u "${{ github.actor }}" --password-stdin <<< "${{ secrets.GITHUB_TOKEN }}"
+      - run: .github/scripts/prune-image.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PACKAGE_OWNER: ${{ github.repository_owner }}

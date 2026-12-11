@@ -63,6 +63,7 @@ func main() {
 	shapes := flag.String("shapes", "", "comma separated <vcpus>x<memory_mib> allowed for new VMs besides the image default, e.g. 2x4096,4x8192")
 	cgroupParent := flag.String("cgroup-parent", "sandbox", "cgroup v2 parent under /sys/fs/cgroup for per-VM cpu, memory and pids limits, empty disables")
 	idleHibernate := flag.Duration("idle-hibernate", 30*time.Minute, "hibernate running VMs that show no guest activity for this long, 0 disables")
+	deleteUnused := flag.Duration("delete-unused", 30*24*time.Hour, "delete stopped or hibernated VMs and snapshots not used for this long, 0 disables")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 
@@ -76,7 +77,7 @@ func main() {
 		log.Error("invalid -shapes", "err", err)
 		os.Exit(2)
 	}
-	opts := sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate, JailUIDBase: *jailUIDBase, Shapes: shapeList, CgroupParent: *cgroupParent}
+	opts := sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate, DeleteUnused: *deleteUnused, JailUIDBase: *jailUIDBase, Shapes: shapeList, CgroupParent: *cgroupParent}
 	if err := run(log, *image, *stateDir, opts); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)

@@ -678,6 +678,52 @@ func (c *Cluster) RenameOwner(ctx context.Context, from, to string) error {
 	return nil
 }
 
+// 未接続ノードがある場合は不可, 失敗時は再実行で残りを削除
+func (c *Cluster) DeleteOwner(ctx context.Context, owner string) error {
+	if owner == "" {
+		return fmt.Errorf("owner is required: %w", apierr.ErrInvalid)
+	}
+	c.mu.Lock()
+	var ids []string
+	for id, n := range c.nodes {
+		if n.current() == nil {
+			c.mu.Unlock()
+			return fmt.Errorf("node %s is offline, retry when all nodes are online: %w", n.Name, apierr.ErrUnavailable)
+		}
+		ids = append(ids, id)
+	}
+	c.mu.Unlock()
+	sort.Strings(ids)
+	var errs []error
+	for _, id := range ids {
+		if err := c.call(ctx, id, http.MethodPost, "/v1/owners/delete", map[string]string{"owner": owner}, nil); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		var gone []string
+		c.mu.Lock()
+		for k, e := range c.vms {
+			if e.node == id && e.owner == owner {
+				delete(c.vms, k)
+				gone = append(gone, k)
+			}
+		}
+		for k, e := range c.snaps {
+			if e.node == id && e.owner == owner {
+				delete(c.snaps, k)
+			}
+		}
+		c.mu.Unlock()
+		for _, vmID := range gone {
+			c.forgetEgress(vmID)
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return c.deletePolicyOwner(owner)
+}
+
 // VMのvsockポートまたはゲストのTCPポートへのTCPトンネル
 func (c *Cluster) DialVM(ctx context.Context, vmID, transport string, port int) (net.Conn, error) {
 	nid, err := c.vmNode(vmID)

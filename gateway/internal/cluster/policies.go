@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -436,6 +437,21 @@ func (c *Cluster) hasPolicyOwner(owner string) bool {
 		}
 	}
 	return false
+}
+
+func (c *Cluster) deletePolicyOwner(owner string) error {
+	c.policies.mu.Lock()
+	defer c.policies.mu.Unlock()
+	old := maps.Clone(c.policies.data)
+	maps.DeleteFunc(c.policies.data, func(_ string, p savedPolicy) bool { return p.Owner == owner })
+	if len(c.policies.data) == len(old) {
+		return nil
+	}
+	if err := c.policies.save(); err != nil {
+		c.policies.data = old
+		return err
+	}
+	return nil
 }
 
 func (c *Cluster) renamePolicyOwner(from, to string) error {
