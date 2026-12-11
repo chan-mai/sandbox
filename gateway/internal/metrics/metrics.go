@@ -65,7 +65,9 @@ var (
 	nodeMemoryFree  = prometheus.NewDesc("sandbox_node_memory_free_bytes", "Memory of the node not used by VMs.", nodeLabels, nil)
 	nodeVMs         = prometheus.NewDesc("sandbox_node_vms", "VMs on the node.", nodeLabels, nil)
 	nodeSnapshots   = prometheus.NewDesc("sandbox_node_snapshots", "Snapshots on the node.", nodeLabels, nil)
-	nodeDescriptors = []*prometheus.Desc{nodeUp, nodeInfo, nodeCertExpiry, nodeVCPUs, nodeVCPUsAlloc, nodeMemory, nodeMemoryFree, nodeVMs, nodeSnapshots}
+	nodeDisk        = prometheus.NewDesc("sandbox_node_disk_bytes", "Size of the filesystem holding the orchestrator state directory.", nodeLabels, nil)
+	nodeDiskFree    = prometheus.NewDesc("sandbox_node_disk_free_bytes", "Free space of the filesystem holding the orchestrator state directory.", nodeLabels, nil)
+	nodeDescriptors = []*prometheus.Desc{nodeUp, nodeInfo, nodeCertExpiry, nodeVCPUs, nodeVCPUsAlloc, nodeMemory, nodeMemoryFree, nodeVMs, nodeSnapshots, nodeDisk, nodeDiskFree}
 )
 
 type nodeCollector struct {
@@ -104,5 +106,9 @@ func (c *nodeCollector) Collect(ch chan<- prometheus.Metric) {
 		gauge(nodeMemoryFree, float64(cp.MemoryFreeMiB)*(1<<20), n.Name)
 		gauge(nodeVMs, float64(cp.VMs), n.Name)
 		gauge(nodeSnapshots, float64(cp.Snapshots), n.Name)
+		if cp.DiskBytes > 0 {
+			gauge(nodeDisk, float64(cp.DiskBytes), n.Name)
+			gauge(nodeDiskFree, float64(cp.DiskFreeBytes), n.Name)
+		}
 	}
 }

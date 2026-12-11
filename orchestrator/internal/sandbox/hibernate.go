@@ -33,6 +33,9 @@ func (m *Manager) hibernate(ctx context.Context, e *vmEntry) error {
 	if !processAlive(e.vm.PID, e.dir) {
 		return fmt.Errorf("vm %s is %s: %w", e.vm.ID, m.state(ctx, e), ErrConflict)
 	}
+	if err := m.checkDisk(int64(e.vm.Shape.MemoryMiB) << 20); err != nil {
+		return err
+	}
 	start := time.Now()
 	c := m.client(e)
 	info, err := c.Info(ctx)

@@ -51,6 +51,9 @@ type Capacity struct {
 	Shapes         []Shape `json:"shapes"`
 	VMs            int     `json:"vms"`
 	Snapshots      int     `json:"snapshots"`
+	// 未対応のorchestratorは0
+	DiskBytes     int64 `json:"disk_bytes,omitempty"`
+	DiskFreeBytes int64 `json:"disk_free_bytes,omitempty"`
 }
 
 // GET /v1/nodeの応答

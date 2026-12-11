@@ -112,6 +112,9 @@ func (m *Manager) register(ctx context.Context, src imageSource) (*generation, e
 	if img.Arch != hostArch() {
 		return nil, fmt.Errorf("image %s is for %s, host is %s", src, img.Arch, hostArch())
 	}
+	if err := m.checkDisk(0); err != nil {
+		return nil, err
+	}
 	tmp := dir + ".tmp"
 	if err := os.RemoveAll(tmp); err != nil {
 		return nil, err

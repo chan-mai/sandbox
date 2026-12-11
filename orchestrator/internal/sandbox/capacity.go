@@ -20,6 +20,9 @@ type Capacity struct {
 	Shapes        []Shape `json:"shapes"`
 	VMs           int     `json:"vms"`
 	Snapshots     int     `json:"snapshots"`
+	// 状態ディレクトリのファイルシステム
+	DiskBytes     int64 `json:"disk_bytes"`
+	DiskFreeBytes int64 `json:"disk_free_bytes"`
 }
 
 func (m *Manager) Capacity() Capacity {
@@ -39,6 +42,7 @@ func (m *Manager) Capacity() Capacity {
 	m.snapMu.RLock()
 	c.Snapshots = len(m.snaps)
 	m.snapMu.RUnlock()
+	c.DiskBytes, c.DiskFreeBytes, _ = diskUsage(m.root)
 	total, err := hugePagesTotal()
 	if err == nil && total > 0 && m.opts.HugePages != "None" && m.opts.HugePages != "Transparent" {
 		c.MemoryMiB = total * hugePageMiB

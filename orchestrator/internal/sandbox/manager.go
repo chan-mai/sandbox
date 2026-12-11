@@ -127,6 +127,8 @@ type Options struct {
 	IdleHibernate time.Duration
 	// 停止, 休止中VMと未使用スナップショットの保持期間, 0で無効
 	DeleteUnused time.Duration
+	// 状態ディレクトリに残す空き容量, 0で確認無効
+	MinFreeDisk int64
 	// VMごとにここから一意のuid/gid割当
 	JailUIDBase int
 	// イメージ既定値以外に作成を許可するvCPU数, メモリ量
@@ -604,6 +606,9 @@ func (m *Manager) resumeFrom(ctx context.Context, e *vmEntry, sdir string) error
 }
 
 func (m *Manager) newVMDir(nv newVM) (*vmEntry, error) {
+	if err := m.checkDisk(0); err != nil {
+		return nil, err
+	}
 	id := nv.id
 	if id == "" {
 		id = newID("vm")
@@ -1150,6 +1155,9 @@ func (m *Manager) CreateSnapshot(ctx context.Context, id, snapID string) (Snapsh
 func (m *Manager) snapshotTo(ctx context.Context, e *vmEntry, sdir string) error {
 	if !processAlive(e.vm.PID, e.dir) {
 		return fmt.Errorf("vm %s is %s: %w", e.vm.ID, m.state(ctx, e), ErrConflict)
+	}
+	if err := m.checkDisk(int64(e.vm.Shape.MemoryMiB) << 20); err != nil {
+		return err
 	}
 	c := m.client(e)
 	info, err := c.Info(ctx)
