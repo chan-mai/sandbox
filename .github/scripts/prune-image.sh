@@ -8,6 +8,16 @@ api="/users/$PACKAGE_OWNER/packages/container/$package/versions"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# 初回リリース前
+if ! err=$(gh api "/users/$PACKAGE_OWNER/packages/container/$package" 2>&1 >/dev/null); then
+	if [[ $err == *"HTTP 404"* ]]; then
+		echo "::notice::package $package not found, skipping"
+		exit 0
+	fi
+	echo "$err" >&2
+	exit 1
+fi
+
 gh api --paginate "$api?per_page=100" \
 	--jq '.[] | [.id, .name, (.metadata.container.tags | join(","))] | @tsv' >"$work/versions"
 
