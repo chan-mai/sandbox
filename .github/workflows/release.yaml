@@ -133,6 +133,72 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  container:
+    needs: [plan, binary, web]
+    if: needs.plan.outputs.version != ''
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        include:
+          - system: x86_64-linux
+            goarch: amd64
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            goarch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: binary-*
+          path: dist
+          merge-multiple: true
+      # リリースのアーカイブと同じファイルからイメージ作成
+      - run: |
+          mkdir -p "$RUNNER_TEMP/gateway" "$RUNNER_TEMP/web"
+          tar -xzf "dist/gateway-$VERSION-linux-${{ matrix.goarch }}.tar.gz" -C "$RUNNER_TEMP/gateway" gateway
+          tar -xzf "dist/web-$VERSION.tar.gz" -C "$RUNNER_TEMP/web"
+      - uses: cachix/install-nix-action@v32.1.0
+      - run: nix run nixpkgs#crane -- auth login ghcr.io -u "${{ github.actor }}" --password-stdin <<< "${{ secrets.GITHUB_TOKEN }}"
+      # タグはリリース時のみ
+      - id: push
+        run: |
+          for n in gateway web; do
+            nix build --impure -o "out-$n" --file nix/pkgs/container-images/release.nix \
+              --argstr version "$VERSION" \
+              --argstr gatewayBinary "$RUNNER_TEMP/gateway/gateway" \
+              --argstr webDir "$RUNNER_TEMP/web" \
+              "$n"
+            "./out-$n" > "$RUNNER_TEMP/$n.tar"
+            digest=$(nix run nixpkgs#crane -- digest --tarball "$RUNNER_TEMP/$n.tar")
+            nix run nixpkgs#crane -- push "$RUNNER_TEMP/$n.tar" "ghcr.io/chan-mai/sandbox-$n@$digest"
+            mkdir -p "$RUNNER_TEMP/digests/$n"
+            echo "$digest" > "$RUNNER_TEMP/digests/$n/${{ matrix.system }}"
+            echo "$n=$digest" >> "$GITHUB_OUTPUT"
+          done
+      - uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-name: ghcr.io/chan-mai/sandbox-gateway
+          subject-digest: ${{ steps.push.outputs.gateway }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-name: ghcr.io/chan-mai/sandbox-web
+          subject-digest: ${{ steps.push.outputs.web }}
+          push-to-registry: true
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: container-digest-${{ matrix.system }}
+          path: ${{ runner.temp }}/digests
+          if-no-files-found: error
+
   image:
     needs: plan
     if: needs.plan.outputs.version != ''
@@ -191,7 +257,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [plan, binary, web, image]
+    needs: [plan, binary, web, container, image]
     if: needs.plan.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
@@ -231,6 +297,11 @@ jobs:
           pattern: image-digest-*
           path: image-digests
           merge-multiple: true
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: container-digest-*
+          path: container-digests
+          merge-multiple: true
       - uses: oras-project/setup-oras@v2.0.4
       - run: oras login ghcr.io -u "${{ github.actor }}" --password-stdin <<< "${{ secrets.GITHUB_TOKEN }}"
       - run: pnpm exec semantic-release
@@ -250,7 +321,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oras-project/setup-oras@v2.0.4
       - run: oras login ghcr.io -u "${{ github.actor }}" --password-stdin <<< "${{ secrets.GITHUB_TOKEN }}"
-      - run: .github/scripts/prune-image.sh
+      - run: |
+          for repo in "$IMAGE_REPO" ghcr.io/chan-mai/sandbox-gateway ghcr.io/chan-mai/sandbox-web; do
+            IMAGE_REPO=$repo .github/scripts/prune-image.sh
+          done
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGE_OWNER: ${{ github.repository_owner }}

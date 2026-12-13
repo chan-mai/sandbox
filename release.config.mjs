@@ -17,8 +17,10 @@ export default {
 					{
 						// ビルド済み成果物とのバージョン不一致防止
 						verifyReleaseCmd: 'test "${nextRelease.version}" = "$RELEASE_VERSION"',
-						publishCmd:
+						publishCmd: [
 							'oras manifest index create "$IMAGE_REPO:${nextRelease.version},latest" $(cat image-digests/*) --annotation "org.opencontainers.image.source=$IMAGE_SOURCE"',
+							'for n in gateway web; do oras manifest index create "ghcr.io/chan-mai/sandbox-$n:${nextRelease.version},latest" $(cat container-digests/$n/*) --annotation "org.opencontainers.image.source=$IMAGE_SOURCE" || exit 1; done',
+						].join(' && '),
 					},
 				],
 				['@semantic-release/npm', { pkgRoot: 'sdk/typescript' }],
