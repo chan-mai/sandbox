@@ -14,6 +14,8 @@ type nodes []cluster.NodeView
 
 func (n nodes) Nodes() []cluster.NodeView { return n }
 
+func (n nodes) UpdateFailures() uint64 { return 0 }
+
 func TestNodeCollectorReportsCapacityOfOnlineNodes(t *testing.T) {
 	exp := time.Unix(1700000000, 0)
 	c := &nodeCollector{nodes: nodes{

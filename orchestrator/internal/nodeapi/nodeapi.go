@@ -15,6 +15,7 @@ import (
 
 	"github.com/chan-mai/sandbox/orchestrator/internal/egress"
 	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
+	"github.com/chan-mai/sandbox/orchestrator/internal/selfupdate"
 )
 
 const (
@@ -28,10 +29,17 @@ type Server struct {
 	egress  *egress.Controller
 	log     *slog.Logger
 	version string
+	updater *selfupdate.Updater
+	// 応答送信後に呼出し
+	restart func()
 }
 
 func New(m *sandbox.Manager, eg *egress.Controller, log *slog.Logger, version string) *Server {
 	return &Server{m: m, egress: eg, log: log, version: version}
+}
+
+func (s *Server) EnableUpdate(u *selfupdate.Updater, restart func()) {
+	s.updater, s.restart = u, restart
 }
 
 // gatewayと非互換の変更時に加算
@@ -40,13 +48,14 @@ const APIVersion = 1
 type nodeInfo struct {
 	Version    string           `json:"version"`
 	APIVersion int              `json:"api_version"`
+	SelfUpdate bool             `json:"self_update,omitempty"`
 	Capacity   sandbox.Capacity `json:"capacity"`
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/node", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, nodeInfo{Version: s.version, APIVersion: APIVersion, Capacity: s.m.Capacity()})
+		writeJSON(w, http.StatusOK, nodeInfo{Version: s.version, APIVersion: APIVersion, SelfUpdate: s.updater != nil, Capacity: s.m.Capacity()})
 	})
 	mux.HandleFunc("GET /v1/images", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.m.ListImages())
@@ -138,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc("POST /v1/update", s.update)
 	mux.HandleFunc("POST /v1/owners/delete", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Owner string `json:"owner"`
@@ -464,4 +474,36 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
+}
+
+// 置換後に応答, トンネル切断と再実行
+func (s *Server) update(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Version string `json:"version"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if s.updater == nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "self update is disabled on this node"})
+		return
+	}
+	s.log.Info("self update requested", "from", s.version, "to", req.Version)
+	if err := s.updater.Update(r.Context(), req.Version); err != nil {
+		code := http.StatusBadGateway
+		switch {
+		case errors.Is(err, selfupdate.ErrInvalid):
+			code = http.StatusBadRequest
+		case errors.Is(err, selfupdate.ErrBusy):
+			code = http.StatusConflict
+		}
+		s.log.Error("self update failed", "to", req.Version, "err", err)
+		writeJSON(w, code, map[string]string{"error": err.Error()})
+		return
+	}
+	s.log.Info("executable replaced, restarting", "to", req.Version)
+	w.WriteHeader(http.StatusAccepted)
+	http.NewResponseController(w).Flush()
+	// 応答のgatewayへの到達待ち
+	time.AfterFunc(time.Second, s.restart)
 }

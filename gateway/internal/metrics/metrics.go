@@ -10,8 +10,9 @@ import (
 	"github.com/chan-mai/sandbox/gateway/internal/cluster"
 )
 
-type NodeLister interface {
+type Source interface {
 	Nodes() []cluster.NodeView
+	UpdateFailures() uint64
 }
 
 type Metrics struct {
@@ -20,7 +21,7 @@ type Metrics struct {
 	duration *prometheus.HistogramVec
 }
 
-func New(nodes NodeLister) *Metrics {
+func New(src Source) *Metrics {
 	reg := prometheus.NewRegistry()
 	m := &Metrics{
 		reg: reg,
@@ -39,7 +40,11 @@ func New(nodes NodeLister) *Metrics {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.requests,
 		m.duration,
-		&nodeCollector{nodes: nodes},
+		&nodeCollector{nodes: src},
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name: "sandbox_node_update_failures_total",
+			Help: "Failed or timed out orchestrator self updates requested by the gateway.",
+		}, func() float64 { return float64(src.UpdateFailures()) }),
 	)
 	return m
 }
@@ -71,7 +76,7 @@ var (
 )
 
 type nodeCollector struct {
-	nodes NodeLister
+	nodes Source
 }
 
 func (c *nodeCollector) Describe(ch chan<- *prometheus.Desc) {

@@ -64,6 +64,7 @@ type NodeInfo struct {
 	Version string `json:"version"`
 	// 未対応のorchestratorは0
 	APIVersion int      `json:"api_version"`
+	SelfUpdate bool     `json:"self_update,omitempty"`
 	Capacity   Capacity `json:"capacity"`
 }
 

@@ -18,7 +18,7 @@ buildGoModule {
     fileset = ../../../orchestrator;
   };
 
-  vendorHash = "sha256-Sh3G72k1OIhtsgO9KpsFoK252bnf16xI4AUy9GvvE2s=";
+  vendorHash = "sha256-WkpEWf7LsaOGPikFxeFnDCUHv9MfXOS3vCMmNikZzPU=";
 
   env.CGO_ENABLED = 0;
 
@@ -34,7 +34,8 @@ buildGoModule {
           nftables
           procps
         ]
-      } ${lib.optionalString (image != null) "--add-flags -image=${image}"}
+      } \
+      --add-flags -self-update=false ${lib.optionalString (image != null) "--add-flags -image=${image}"}
   '';
 
   meta = {

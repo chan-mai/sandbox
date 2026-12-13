@@ -67,6 +67,9 @@ type Cluster struct {
 	log      *slog.Logger
 	// 参加コマンドに表示する接続先
 	advertise string
+	// 空またはdevでノード更新なし
+	version string
+	upd     updater
 
 	mu    sync.Mutex
 	nodes map[string]*node
@@ -85,6 +88,8 @@ type Options struct {
 	PoliciesPath string
 	// 参加コマンドに表示する接続先
 	Advertise string
+	// orchestratorの更新先
+	Version string
 }
 
 func Open(o Options, log *slog.Logger) (*Cluster, error) {
@@ -100,7 +105,7 @@ func Open(o Options, log *slog.Logger) (*Cluster, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Cluster{ca: o.CA, egressCA: o.EgressCA, st: st, egress: eg, policies: pol, log: log, advertise: o.Advertise, nodes: map[string]*node{}, vms: map[string]indexEntry{}, snaps: map[string]indexEntry{}}
+	c := &Cluster{ca: o.CA, egressCA: o.EgressCA, st: st, egress: eg, policies: pol, log: log, advertise: o.Advertise, version: o.Version, nodes: map[string]*node{}, vms: map[string]indexEntry{}, snaps: map[string]indexEntry{}}
 	for _, n := range st.nodes() {
 		c.nodes[n.ID] = &node{Node: n}
 	}
@@ -143,6 +148,7 @@ func (c *Cluster) checkNodes(ctx context.Context, withIndex bool) {
 				c.log.Warn("node health check failed", "node", id, "err", err)
 				return
 			}
+			c.updateIfOutdated(ctx, id)
 			if withIndex {
 				c.syncIndex(ctx, id)
 			}

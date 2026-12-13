@@ -140,6 +140,7 @@ func run(log *slog.Logger, cfg config) error {
 		EgressPath:   filepath.Join(cfg.stateDir, "egress.json"),
 		PoliciesPath: filepath.Join(cfg.stateDir, "egress-policies.json"),
 		Advertise:    advertise,
+		Version:      version,
 	}, log)
 	if err != nil {
 		return err

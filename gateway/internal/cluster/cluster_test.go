@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -43,6 +44,12 @@ type fakeNode struct {
 	caRoot   string
 	// 互換バージョン未対応のorchestratorの模擬
 	noAPIVersion bool
+	// 空は"test"
+	version    string
+	selfUpdate bool
+	// 0は202
+	updateStatus int
+	updates      []string
 }
 
 func (f *fakeNode) handler() http.Handler {
@@ -50,11 +57,19 @@ func (f *fakeNode) handler() http.Handler {
 	mux.HandleFunc("GET /v1/node", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		info := NodeInfo{Version: "test", APIVersion: minNodeAPIVersion, Capacity: Capacity{MemoryFreeMiB: f.free, Shapes: []Shape{{2, 2048}, {4, 4096}}}}
+		info := NodeInfo{Version: cmp.Or(f.version, "test"), APIVersion: minNodeAPIVersion, SelfUpdate: f.selfUpdate, Capacity: Capacity{MemoryFreeMiB: f.free, Shapes: []Shape{{2, 2048}, {4, 4096}}}}
 		if f.noAPIVersion {
 			info.APIVersion = 0
 		}
 		json.NewEncoder(w).Encode(info)
+	})
+	mux.HandleFunc("POST /v1/update", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Version string }
+		json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.updates = append(f.updates, req.Version)
+		w.WriteHeader(cmp.Or(f.updateStatus, http.StatusAccepted))
 	})
 	mux.HandleFunc("GET /v1/vms", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()

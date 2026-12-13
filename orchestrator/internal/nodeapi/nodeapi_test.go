@@ -3,11 +3,16 @@ package nodeapi
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/chan-mai/sandbox/orchestrator/internal/selfupdate"
 )
 
 func TestRelayEndsWhenGuestCloses(t *testing.T) {
@@ -62,5 +67,28 @@ func TestRelayEndsWhenGuestCloses(t *testing.T) {
 	}
 	if string(got) != "hello" {
 		t.Errorf("relayed %q", got)
+	}
+}
+
+func TestUpdateRejected(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	post := func(s *Server, body string) int {
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/v1/update", strings.NewReader(body)))
+		return w.Code
+	}
+	disabled := New(nil, nil, log, "1.0.0")
+	if code := post(disabled, `{"version":"1.0.1"}`); code != http.StatusConflict {
+		t.Errorf("disabled: %d", code)
+	}
+	restarted := false
+	enabled := New(nil, nil, log, "1.0.0")
+	enabled.EnableUpdate(selfupdate.New(filepath.Join(t.TempDir(), "orchestrator"), nil), func() { restarted = true })
+	if code := post(enabled, `{"version":"v1.0.1"}`); code != http.StatusBadRequest {
+		t.Errorf("invalid version: %d", code)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if restarted {
+		t.Error("restarted after failed update")
 	}
 }

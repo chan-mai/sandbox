@@ -19,13 +19,19 @@ import (
 	"github.com/chan-mai/sandbox/orchestrator/internal/nodeapi"
 	"github.com/chan-mai/sandbox/orchestrator/internal/sandbox"
 	"github.com/chan-mai/sandbox/orchestrator/internal/schema"
+	"github.com/chan-mai/sandbox/orchestrator/internal/selfupdate"
 	"github.com/chan-mai/sandbox/orchestrator/internal/uffd"
 )
 
 // リリース時に-ldflags -Xで設定
 var version = "dev"
 
-const defaultStateDir = "/var/lib/sandbox"
+const (
+	defaultStateDir = "/var/lib/sandbox"
+	imageRepo       = "ghcr.io/chan-mai/sandbox-image"
+)
+
+var errRestart = errors.New("restart requested")
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -56,7 +62,7 @@ func main() {
 		return
 	}
 
-	image := flag.String("image", "", "guest image: a local directory (path starting with / or .) or an OCI reference such as ghcr.io/chan-mai/sandbox-image:1.0.0")
+	image := flag.String("image", "", "guest image: a local directory (path starting with / or .) or an OCI reference such as "+imageRepo+":1.0.0, defaults to "+imageRepo+":<orchestrator version>")
 	stateDir := flag.String("state-dir", defaultStateDir, "directory for VM and snapshot data (must be on btrfs)")
 	hugePages := flag.String("huge-pages", "2M", "machine-config huge_pages for new VMs: None, Transparent, 2M or empty for the value in image.json")
 	base := flag.Bool("base", true, "create new VMs by restoring a base snapshot built in the background at startup")
@@ -66,6 +72,7 @@ func main() {
 	idleHibernate := flag.Duration("idle-hibernate", 30*time.Minute, "hibernate running VMs that show no guest activity for this long, 0 disables")
 	minFreeDisk := flag.Int64("min-free-disk-gib", 10, "refuse to create VMs, snapshots, hibernation images and image generations when less than this many GiB would remain free in -state-dir, 0 disables")
 	deleteUnused := flag.Duration("delete-unused", 30*24*time.Hour, "delete stopped or hibernated VMs and snapshots not used for this long, 0 disables")
+	selfUpdate := flag.Bool("self-update", true, "replace this executable with the gateway's release when the gateway asks, ignored with -image or when the executable is not writable")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 
@@ -80,10 +87,32 @@ func main() {
 		os.Exit(2)
 	}
 	opts := sandbox.Options{HugePages: *hugePages, Base: *base, IdleHibernate: *idleHibernate, DeleteUnused: *deleteUnused, MinFreeDisk: *minFreeDisk << 30, JailUIDBase: *jailUIDBase, Shapes: shapeList, CgroupParent: *cgroupParent}
-	if err := run(log, *image, *stateDir, opts); err != nil {
+	err = run(log, *image, *stateDir, opts, *selfUpdate)
+	if errors.Is(err, errRestart) {
+		err = reexec(log)
+	}
+	if err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
+}
+
+// 置換後の実行ファイルを同じ引数で起動
+func reexec(log *slog.Logger) error {
+	exe, err := executable()
+	if err != nil {
+		return err
+	}
+	log.Info("restarting", "exe", exe)
+	return syscall.Exec(exe, os.Args, os.Environ())
+}
+
+func executable() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(exe)
 }
 
 // fd 3: listener, fd 4: メモリファイル, orchestratorから継承
@@ -132,9 +161,14 @@ func subcommand(args []string, name string) ([]string, bool) {
 
 func nodeDir(stateDir string) string { return filepath.Join(stateDir, "node") }
 
-func run(log *slog.Logger, image, stateDir string, opts sandbox.Options) error {
+func run(log *slog.Logger, image, stateDir string, opts sandbox.Options, selfUpdate bool) error {
+	// イメージ固定時の更新はバージョン不一致
+	selfUpdate = selfUpdate && image == "" && version != "dev"
 	if image == "" {
-		return errors.New("-image is required")
+		if version == "dev" {
+			return errors.New("-image is required for a development build")
+		}
+		image = imageRepo + ":" + version
 	}
 	// 状態読込前に二重起動を検出
 	unlock, err := lockStateDir(stateDir)
@@ -151,6 +185,20 @@ func run(log *slog.Logger, image, stateDir string, opts sandbox.Options) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var updater *selfupdate.Updater
+	if selfUpdate {
+		exe, err := executable()
+		if err != nil {
+			return err
+		}
+		if selfupdate.Supported(exe) {
+			updater = selfupdate.New(exe, selfupdate.SigstoreVerifier(filepath.Join(stateDir, "sigstore")))
+		} else {
+			log.Info("self update disabled, executable is not replaceable", "exe", exe)
+		}
+	}
 	log.Info("starting", "version", version, "image", image, "node", id.NodeID, "gateway", id.Gateway)
 	exe, err := os.Executable()
 	if err != nil {
@@ -169,8 +217,18 @@ func run(log *slog.Logger, image, stateDir string, opts sandbox.Options) error {
 	if err := eg.Start(ctx); err != nil {
 		return err
 	}
+	api := nodeapi.New(m, eg, log, version)
+	if updater != nil {
+		api.EnableUpdate(updater, func() { cancel(errRestart) })
+	}
 	// VMは停止せずトンネルのみ終了
-	return id.Run(ctx, nodeapi.New(m, eg, log, version).Handler())
+	if err := id.Run(ctx, api.Handler()); err != nil {
+		return err
+	}
+	if errors.Is(context.Cause(ctx), errRestart) {
+		return errRestart
+	}
+	return nil
 }
 
 func lockStateDir(dir string) (func(), error) {

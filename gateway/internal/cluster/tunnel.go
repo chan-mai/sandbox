@@ -144,10 +144,20 @@ func (c *Cluster) attach(ctx context.Context, tc *tls.Conn, leaf *x509.Certifica
 		return
 	}
 	n.info, n.lastSeen = &info, time.Now()
+	c.mu.Unlock()
+	c.noteConnected(id, info)
 	if info.APIVersion < minNodeAPIVersion {
+		// 切断前に更新を指示
+		if !c.maybeUpdate(ctx, t, id, info) {
+			c.log.Error("node rejected, upgrade the orchestrator to the gateway release", "node", id, "name", n.Name,
+				"version", info.Version, "api_version", info.APIVersion, "required_api_version", minNodeAPIVersion)
+		}
+		t.close()
+		return
+	}
+	c.mu.Lock()
+	if _, ok := c.nodes[id]; !ok {
 		c.mu.Unlock()
-		c.log.Error("node rejected, upgrade the orchestrator to the gateway release", "node", id, "name", n.Name,
-			"version", info.Version, "api_version", info.APIVersion, "required_api_version", minNodeAPIVersion)
 		t.close()
 		return
 	}
