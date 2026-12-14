@@ -12,12 +12,13 @@ import (
 
 func TestNewRejectsInvalidPublicURL(t *testing.T) {
 	a, _ := newAuth(t)
-	for _, v := range []string{"sandbox.example.com", "ftp://x", "https://x/path", "https://x/?q=1", "https://u@x", "https://"} {
+	for _, v := range []string{"sandbox.example.com", "ftp://x", "https://x/path", "https://x/?q=1", "https://u@x", "https://",
+		"https://x:bad", "https://x:0", "https://x:65536", "https://x:", "https://:443", "https://[::1", "https://[zz]", "https://::1"} {
 		if _, err := New(nil, a, nil, nil, Options{WebAuthnOrigin: "https://sandbox.example.com", PublicURL: v}); err == nil {
 			t.Errorf("public url %q accepted", v)
 		}
 	}
-	for _, v := range []string{"", "https://sandbox.example.com", "http://sandbox.example.com:8080/"} {
+	for _, v := range []string{"", "https://sandbox.example.com", "http://sandbox.example.com:8080/", "https://x:65535", "https://[::1]:8443"} {
 		if _, err := New(nil, a, nil, nil, Options{WebAuthnOrigin: "https://sandbox.example.com", PublicURL: v}); err != nil {
 			t.Errorf("public url %q rejected: %v", v, err)
 		}

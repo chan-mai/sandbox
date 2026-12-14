@@ -100,10 +100,22 @@ func parsePublicURL(v string) (*url.URL, error) {
 		return nil, nil
 	}
 	u, err := url.Parse(v)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || !validPublicHost(u) || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return nil, fmt.Errorf("-public-url must be an origin such as https://sandbox.example.com, got %q", v)
 	}
 	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
+}
+
+// ポートの数字以外, IPv6表記はurl.Parseで検出済み
+func validPublicHost(u *url.URL) bool {
+	if u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if p := u.Port(); p != "" {
+		_, ok := parsePort(p)
+		return ok
+	}
+	return true
 }
 
 // ブラウザ向けURLのスキーム, Host
