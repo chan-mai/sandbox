@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -99,23 +99,56 @@ func parsePublicURL(v string) (*url.URL, error) {
 	if v == "" {
 		return nil, nil
 	}
+	// 認証情報のログ出力防止, エラーへ設定値含めない
 	u, err := url.Parse(v)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || !validPublicHost(u) || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("-public-url must be an origin such as https://sandbox.example.com, got %q", v)
+	switch {
+	case err != nil:
+		return nil, errors.New("-public-url is not a valid URL")
+	case u.Scheme != "https" && u.Scheme != "http":
+		return nil, errors.New("-public-url must use http or https")
+	case u.User != nil:
+		return nil, errors.New("-public-url must not contain user info")
+	case (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "":
+		return nil, errors.New("-public-url must not contain a path, query or fragment")
+	case !validPublicHost(u.Host):
+		return nil, errors.New("-public-url must have a valid host and port")
 	}
 	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
 }
 
-// ポートの数字以外, IPv6表記はurl.Parseで検出済み
-func validPublicHost(u *url.URL) bool {
-	if u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
+func validPublicHost(host string) bool {
+	name, port := host, ""
+	if strings.HasPrefix(host, "[") {
+		end := strings.Index(host, "]")
+		if end < 0 {
+			return false
+		}
+		addr, err := netip.ParseAddr(host[1:end])
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
+			return false
+		}
+		if rest := host[end+1:]; rest != "" {
+			p, ok := strings.CutPrefix(rest, ":")
+			return ok && validPublicPort(p)
+		}
+		return true
+	}
+	if i := strings.LastIndex(host, ":"); i >= 0 {
+		name, port = host[:i], host[i+1:]
+		if !validPublicPort(port) {
+			return false
+		}
+	}
+	return name != "" && !strings.Contains(name, ":")
+}
+
+// 符号付き数値を除外
+func validPublicPort(p string) bool {
+	if p == "" || strings.Trim(p, "0123456789") != "" {
 		return false
 	}
-	if p := u.Port(); p != "" {
-		_, ok := parsePort(p)
-		return ok
-	}
-	return true
+	_, ok := parsePort(p)
+	return ok
 }
 
 // ブラウザ向けURLのスキーム, Host

@@ -23,6 +23,24 @@ func TestNewRejectsInvalidPublicURL(t *testing.T) {
 			t.Errorf("public url %q rejected: %v", v, err)
 		}
 	}
+	_, err := New(nil, a, nil, nil, Options{WebAuthnOrigin: "https://sandbox.example.com", PublicURL: "https://admin:secret@sandbox.example.com"})
+	if err == nil || strings.Contains(err.Error(), "admin") || strings.Contains(err.Error(), "secret") {
+		t.Errorf("user info url: %v", err)
+	}
+}
+
+// url.Parseの検証に依存しない確認
+func TestValidPublicHost(t *testing.T) {
+	for _, h := range []string{"", "x:", ":443", "x:0", "x:65536", "x:+80", "::1", "a:b:443", "[zz]", "[::1", "[::1]x", "[::1]:", "[1.2.3.4]", "[fe80::1%eth0]"} {
+		if validPublicHost(h) {
+			t.Errorf("host %q accepted", h)
+		}
+	}
+	for _, h := range []string{"x", "x:443", "1.2.3.4:80", "[::1]", "[::1]:8443", "[::ffff:1.2.3.4]:80"} {
+		if !validPublicHost(h) {
+			t.Errorf("host %q rejected", h)
+		}
+	}
 }
 
 func accessURLs(t *testing.T, publicURL, path, host, proto string) map[string]string {
