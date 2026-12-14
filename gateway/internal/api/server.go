@@ -139,7 +139,7 @@ func validPublicHost(host string) bool {
 			return false
 		}
 	}
-	return name != "" && !strings.Contains(name, ":")
+	return name != "" && !strings.ContainsAny(name, ":[]")
 }
 
 // 符号付き数値を除外

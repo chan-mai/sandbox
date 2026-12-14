@@ -13,7 +13,8 @@ import (
 func TestNewRejectsInvalidPublicURL(t *testing.T) {
 	a, _ := newAuth(t)
 	for _, v := range []string{"sandbox.example.com", "ftp://x", "https://x/path", "https://x/?q=1", "https://u@x", "https://",
-		"https://x:bad", "https://x:0", "https://x:65536", "https://x:", "https://:443", "https://[::1", "https://[zz]", "https://::1"} {
+		"https://x:bad", "https://x:0", "https://x:65536", "https://x:", "https://:443", "https://[::1", "https://[zz]", "https://::1",
+		"https://sandbox.example.com]", "https://sandbox.example.com]:8443", "https://sand]box.example.com"} {
 		if _, err := New(nil, a, nil, nil, Options{WebAuthnOrigin: "https://sandbox.example.com", PublicURL: v}); err == nil {
 			t.Errorf("public url %q accepted", v)
 		}
@@ -31,7 +32,7 @@ func TestNewRejectsInvalidPublicURL(t *testing.T) {
 
 // url.Parseの検証に依存しない確認
 func TestValidPublicHost(t *testing.T) {
-	for _, h := range []string{"", "x:", ":443", "x:0", "x:65536", "x:+80", "::1", "a:b:443", "[zz]", "[::1", "[::1]x", "[::1]:", "[1.2.3.4]", "[fe80::1%eth0]"} {
+	for _, h := range []string{"", "x:", ":443", "x:0", "x:65536", "x:+80", "::1", "a:b:443", "[zz]", "[::1", "[::1]x", "[::1]:", "[1.2.3.4]", "[fe80::1%eth0]", "x]", "x]:443", "x[y"} {
 		if validPublicHost(h) {
 			t.Errorf("host %q accepted", h)
 		}
