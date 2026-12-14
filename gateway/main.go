@@ -50,6 +50,7 @@ func main() {
 	adminSocket := flag.String("admin-socket", defaultAdminSocket, "unix socket for host-local admin commands 'gateway invite', 'gateway enroll' and 'gateway add-node', empty disables")
 	metricsListen := flag.String("metrics-listen", "", "listen address for Prometheus metrics at /metrics, empty disables")
 	previewDomain := flag.String("preview-domain", "localhost", "domain for port previews served at p<port>-<vm-id>.<domain>, empty disables")
+	publicURL := flag.String("public-url", "", "origin such as https://sandbox.example.com used in desktop and port preview URLs; defaults to the scheme and host of each request")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 
@@ -57,7 +58,7 @@ func main() {
 		fmt.Println(version)
 		return
 	}
-	cfg := config{stateDir: *stateDir, listen: *listen, tunnelListen: *tunnelListen, tunnelAdvertise: *tunnelAdvertise, adminSocket: *adminSocket, metricsListen: *metricsListen, previewDomain: *previewDomain}
+	cfg := config{stateDir: *stateDir, listen: *listen, tunnelListen: *tunnelListen, tunnelAdvertise: *tunnelAdvertise, adminSocket: *adminSocket, metricsListen: *metricsListen, previewDomain: *previewDomain, publicURL: *publicURL}
 	if err := run(log, cfg); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
@@ -82,6 +83,7 @@ type config struct {
 	adminSocket     string
 	metricsListen   string
 	previewDomain   string
+	publicURL       string
 }
 
 func advertiseAddr(cfg config, origin string) (string, error) {
@@ -153,7 +155,7 @@ func run(log *slog.Logger, cfg config) error {
 	if err != nil {
 		return err
 	}
-	s, err := api.New(c, auth, accounts, log, api.Options{WebAuthnOrigin: origin, PreviewDomain: cfg.previewDomain})
+	s, err := api.New(c, auth, accounts, log, api.Options{WebAuthnOrigin: origin, PreviewDomain: cfg.previewDomain, PublicURL: cfg.publicURL})
 	if err != nil {
 		return err
 	}

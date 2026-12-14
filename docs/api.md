@@ -87,6 +87,9 @@
   `egress`と`egress_policy`を同時に指定した場合の応答は`400`です。
   リクエストボディに`env`(環境変数, キーと値が文字列のオブジェクト)を指定できます。
 - `POST /v1/vms/{id}/access`: クエリパラメータ`ttl`で有効期限(既定: `1h`, 最大: `24h`), `scopes`で付与するスコープ(カンマ区切り, 省略時は全スコープ)を指定できます。レスポンスには`token`, `expires_at`, `scopes`に加え、付与されたスコープに応じた`desktop_url`, `cdp_url`, `agent_url`が含まれます。
+  `-public-url`を指定した場合は、`desktop_url`に`-public-url`のスキームとホストが使われます。
+  `-public-url`が未指定の場合は、`desktop_url`にリクエストのスキーム(TLSまたは`X-Forwarded-Proto`, 未指定時は`http`)と`Host`が使われます。
+  `cdp_url`と`agent_url`には常にリクエストのスキームと`Host`が使われます。
 - レスポンスの`node`フィールド: VMとスナップショットのレスポンスには配置先のノード名を示す`node`が含まれます。
 - レスポンスの`egress_policy`フィールド: VMのレスポンスにはattach中のポリシIDを示す`egress_policy`が含まれます。
 - レスポンスの`env_keys`フィールド: VMのレスポンスには環境変数のキーの一覧(昇順)を示す`env_keys`が含まれます。
@@ -137,3 +140,6 @@ VMを停止してから再度起動した場合(コールドブート)も環境�
 ゲスト内のポートを`p<ポート>-<VM ID>.<プレビューのドメイン>`(例: `p3000-vm-0123abcd.localhost`)のホスト名で公開できます。
 ドメインは`gateway`の`-preview-domain`で指定します。
 プレビュー用のアクセストークンとURLは`POST /v1/vms/{id}/ports/{port}/access`で発行します。
+`-public-url`を指定した場合は、URLに`-public-url`のスキームとポート番号が使われます。
+`-public-url`にポート番号がない場合、URLのポート番号は省略されます。
+`-public-url`が未指定の場合は、リクエストのスキームとポート番号が使われます。

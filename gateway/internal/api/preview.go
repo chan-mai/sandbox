@@ -69,13 +69,14 @@ func (s *Server) writePortAccess(w http.ResponseWriter, r *http.Request, admin b
 		return
 	}
 	token, exp := s.auth.IssueAccess(id, ScopePreview, ttl, time.Now())
+	proto, origin := s.publicOrigin(r)
 	host := "p" + strconv.Itoa(port) + "-" + id + "." + s.previewDomain
-	if _, p, err := net.SplitHostPort(r.Host); err == nil {
+	if _, p, err := net.SplitHostPort(origin); err == nil {
 		host = net.JoinHostPort(host, p)
 	}
 	q := url.Values{accessQueryParam: {token}}.Encode()
 	writeJSON(w, http.StatusCreated, portAccessResponse{
-		URL:       scheme(r, "http") + "://" + host + "/?" + q,
+		URL:       proto + "://" + host + "/?" + q,
 		Token:     token,
 		ExpiresAt: exp.UTC(),
 	})

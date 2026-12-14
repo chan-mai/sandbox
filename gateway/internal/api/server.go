@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -70,12 +71,16 @@ type Server struct {
 	log      *slog.Logger
 	// 空でポートのプレビュー無効
 	previewDomain string
+	// nilでリクエストのスキーム, Hostを使用
+	publicURL *url.URL
 }
 
 type Options struct {
 	WebAuthnOrigin string
 	// 空でポートのプレビュー無効
 	PreviewDomain string
+	// ブラウザ向けURLのオリジン, 空でリクエストから決定
+	PublicURL string
 }
 
 func New(b Backend, auth *Auth, accounts *account.Store, log *slog.Logger, opts Options) (*Server, error) {
@@ -83,7 +88,30 @@ func New(b Backend, auth *Auth, accounts *account.Store, log *slog.Logger, opts 
 	if err != nil {
 		return nil, err
 	}
-	return &Server{b: b, auth: auth, accounts: accounts, passkeys: pk, log: log, previewDomain: strings.ToLower(strings.Trim(opts.PreviewDomain, "."))}, nil
+	public, err := parsePublicURL(opts.PublicURL)
+	if err != nil {
+		return nil, err
+	}
+	return &Server{b: b, auth: auth, accounts: accounts, passkeys: pk, log: log, previewDomain: strings.ToLower(strings.Trim(opts.PreviewDomain, ".")), publicURL: public}, nil
+}
+
+func parsePublicURL(v string) (*url.URL, error) {
+	if v == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("-public-url must be an origin such as https://sandbox.example.com, got %q", v)
+	}
+	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
+}
+
+// ブラウザ向けURLのスキーム, Host
+func (s *Server) publicOrigin(r *http.Request) (string, string) {
+	if s.publicURL != nil {
+		return s.publicURL.Scheme, s.publicURL.Host
+	}
+	return scheme(r, "http"), r.Host
 }
 
 func (s *Server) Handler() http.Handler {

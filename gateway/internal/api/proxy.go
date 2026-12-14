@@ -52,7 +52,8 @@ func (s *Server) writeAccess(w http.ResponseWriter, r *http.Request, admin bool)
 	base := scheme(r, "http") + "://" + r.Host + vmPrefix(id)
 	res := accessResponse{Token: token, ExpiresAt: exp.UTC(), Scopes: scope.Names()}
 	if scope&ScopeDesktop != 0 {
-		res.DesktopURL = base + "desktop/?" + url.Values{accessQueryParam: {token}}.Encode()
+		proto, host := s.publicOrigin(r)
+		res.DesktopURL = proto + "://" + host + vmPrefix(id) + "desktop/?" + url.Values{accessQueryParam: {token}}.Encode()
 	}
 	// クライアントが末尾へパス連結, トークンはヘッダで送信
 	if scope&ScopeCDP != 0 {
