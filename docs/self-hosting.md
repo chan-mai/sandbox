@@ -123,6 +123,7 @@ sudo ./orchestrator -image ghcr.io/chan-mai/sandbox-image:<バージョン> -sha
 | `-state-dir` | `/var/lib/sandbox-gateway` | アカウント, ノード, 内部CA, egressポリシの保存先 |
 | `-admin-socket` | `/run/sandbox-gateway/admin.sock` | `gateway invite`, `gateway enroll`, `gateway add-node`が接続するUnixドメインソケット(空文字で無効) |
 | `-preview-domain` | `localhost` | プレビュー用ドメイン(空文字で無効) |
+| `-public-url` | なし | `desktop_url`とポートプレビューのURLに使うオリジン(例: `https://sandbox.example.com`) |
 
 ### orchestrator
 

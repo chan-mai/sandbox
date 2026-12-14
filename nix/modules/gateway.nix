@@ -34,6 +34,12 @@ in
       example = "127.0.0.1:9470";
       description = "Listen address for Prometheus metrics, null disables.";
     };
+    publicUrl = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "https://sandbox.example.com";
+      description = "Origin used in desktop and port preview URLs, null uses the scheme and host of each request.";
+    };
     openFirewall = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -73,6 +79,10 @@ in
           ++ lib.optionals (cfg.metricsListen != null) [
             "-metrics-listen"
             cfg.metricsListen
+          ]
+          ++ lib.optionals (cfg.publicUrl != null) [
+            "-public-url"
+            cfg.publicUrl
           ]
           ++ cfg.extraArgs
         );
