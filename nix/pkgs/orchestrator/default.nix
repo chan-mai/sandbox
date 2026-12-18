@@ -18,7 +18,7 @@ buildGoModule {
     fileset = ../../../orchestrator;
   };
 
-  vendorHash = "sha256-WkpEWf7LsaOGPikFxeFnDCUHv9MfXOS3vCMmNikZzPU=";
+  vendorHash = "sha256-fpCzFKFv9guhMJNKOiIDbjBWToSP9heXygP3LkPNRDM=";
 
   env.CGO_ENABLED = 0;
 
