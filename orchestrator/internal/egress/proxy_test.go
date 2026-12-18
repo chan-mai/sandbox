@@ -229,10 +229,7 @@ func TestProxyInspect(t *testing.T) {
 			t.Errorf("upstream request: %+v", r)
 		}
 	}
-	logs, err := ReadLogs(env.logFile, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
+	logs := waitLogs(t, env.logFile, 10)
 	var allow, deny int
 	for _, e := range logs {
 		if strings.Contains(e.Reason+e.Credential+e.Path, "secret") {
@@ -250,6 +247,22 @@ func TestProxyInspect(t *testing.T) {
 	}
 	if allow != 6 || deny != 4 {
 		t.Errorf("log entries allow=%d deny=%d: %+v", allow, deny, logs)
+	}
+}
+
+// 許可時の記録は応答送信後
+func waitLogs(t *testing.T, path string, n int) []LogEntry {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		logs, err := ReadLogs(path, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(logs) >= n || time.Now().After(deadline) {
+			return logs
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
