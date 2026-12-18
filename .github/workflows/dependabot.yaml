@@ -23,7 +23,8 @@ jobs:
 
   vendor-hash:
     needs: meta
-    if: needs.meta.outputs.package-ecosystem == 'gomod'
+    # ブランチ名由来の値, 設定値gomodと不一致
+    if: needs.meta.outputs.package-ecosystem == 'go_modules'
     runs-on: ubuntu-latest
     permissions:
       contents: write
