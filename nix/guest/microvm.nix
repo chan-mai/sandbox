@@ -1,7 +1,28 @@
 {
   # activationのホームディレクトリ作成より先にマウント
-  fileSystems."/root".neededForBoot = true;
-  fileSystems."/home/browser".neededForBoot = true;
+  fileSystems."/root" = {
+    device = "tmpfs";
+    fsType = "tmpfs";
+    options = [ "size=50%" "mode=0700" ];
+    neededForBoot = true;
+  };
+  fileSystems."/home/browser" = {
+    device = "tmpfs";
+    fsType = "tmpfs";
+    options = [ "size=50%" "mode=0755" ];
+    neededForBoot = true;
+  };
+  fileSystems."/nix/.rw-store" = {
+    device = "tmpfs";
+    fsType = "tmpfs";
+    options = [ "size=50%" "mode=0755" ];
+    neededForBoot = true;
+  };
+  fileSystems."/var/lib/docker" = {
+    device = "tmpfs";
+    fsType = "tmpfs";
+    options = [ "size=50%" "mode=0710" ];
+  };
 
   microvm = {
     hypervisor = "firecracker";
@@ -17,29 +38,6 @@
         type = "tap";
         id = "sbx-tap0";
         mac = "02:00:00:00:00:02";
-      }
-    ];
-
-    volumes = [
-      {
-        image = "home.img";
-        mountPoint = "/root";
-        size = 8192;
-      }
-      {
-        image = "browser-home.img";
-        mountPoint = "/home/browser";
-        size = 4096;
-      }
-      {
-        image = "nix-rw.img";
-        mountPoint = "/nix/.rw-store";
-        size = 8192;
-      }
-      {
-        image = "docker.img";
-        mountPoint = "/var/lib/docker";
-        size = 16384;
       }
     ];
 
