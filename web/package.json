@@ -41,7 +41,7 @@
 		"oxfmt": "^0.83.0",
 		"oxlint": "^1.98.0",
 		"oxlint-plugin-vize": "0.925.0",
-		"tsrs": "7.1.0-rc.1",
+		"tsrs": "7.1.0",
 		"typescript": "^7.1.2",
 		"vize": "0.925.0"
 	},
