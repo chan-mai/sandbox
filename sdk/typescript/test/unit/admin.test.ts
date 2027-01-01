@@ -50,8 +50,9 @@ beforeEach(async () => {
 		if (path === '/v1/admin/users') return json(200, [bob]);
 		if (path === '/v1/admin/users/bob.s') return json(200, { ...bob, name: 'bob.s' });
 		if (path === '/v1/admin/api-keys') return json(200, []);
-		if (path === '/v1/admin/nodes')
+		if (path === '/v1/admin/nodes') {
 			return json(200, [{ id: 'node-0000000a', name: 'n1', created_at: '2026-01-01T00:00:00Z', status: 'online' }]);
+		}
 		if (req.method === 'DELETE') {
 			res.writeHead(204).end();
 			return;

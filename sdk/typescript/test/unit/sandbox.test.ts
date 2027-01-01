@@ -101,11 +101,13 @@ beforeEach(async () => {
 			res.writeHead(204).end();
 			return;
 		}
-		if (path === '/v1/egress-policies' && req.method === 'GET')
+		if (path === '/v1/egress-policies' && req.method === 'GET') {
 			return json(200, [{ id: 'deny-all', name: 'Deny all', preset: true, policy: null, vms: [] }]);
+		}
 		if (path === '/v1/egress-policies' && req.method === 'POST') return json(201, { id: 'egp-0000000a', ...JSON.parse(body), vms: [] });
-		if (path === '/v1/egress-policies/egp-0000000a' && req.method === 'PUT')
+		if (path === '/v1/egress-policies/egp-0000000a' && req.method === 'PUT') {
 			return json(200, { id: 'egp-0000000a', ...JSON.parse(body), vms: [] });
+		}
 		if (path === '/v1/egress-policies/egp-0000000a' && req.method === 'GET') return json(200, { id: 'egp-0000000a', vms: [] });
 		if ((path === '/v1/egress-policies/egp-0000000a' && req.method === 'DELETE') || path === '/v1/vms/vm-0123abcd/egress-policy') {
 			res.writeHead(204).end();
